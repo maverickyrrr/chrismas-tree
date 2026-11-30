@@ -1,0 +1,85 @@
+import { MathUtils, Matrix4, Vector2, type Camera, type Object3D, type Vector3, type Vector4 } from 'three';
+
+export function writeScatterPoint(positions: Float32Array, offset: number, outerRadius: number, innerRadius = 0) {
+  const azimuth = Math.random() * 2 * Math.PI;
+  const vertical = 2 * Math.random() - 1;
+  const innerVolume = innerRadius ** 3;
+  const radius = Math.cbrt(innerVolume + Math.random() * (outerRadius ** 3 - innerVolume));
+  const horizontal = radius * Math.sqrt(1 - vertical * vertical);
+  positions[offset] = horizontal * Math.cos(azimuth);
+  positions[offset + 1] = radius * vertical;
+  positions[offset + 2] = horizontal * Math.sin(azimuth);
+}
+
+export function particleSpreadForSize(phases: Vector4, size: number) {
+  const lane = MathUtils.clamp(size, 0, 1) * 3;
+  return MathUtils.lerp(phases.x, phases.y, Math.min(lane, 1))
+    + (phases.z - phases.y) * MathUtils.clamp(lane - 1, 0, 1)
+    + (phases.w - phases.z) * MathUtils.clamp(lane - 2, 0, 1);
+}
+
+// Match the vertex shader when locating a particle under the pointer.
+export function createParticleProjector() {
+  const modelView = new Matrix4();
+  const half = new Vector2();
+  const point = new Vector2();
+  let projection = new Matrix4().elements;
+  return {
+    point,
+    prepare(object: Object3D, camera: Camera, viewport: Vector2) {
+      camera.updateWorldMatrix(true, false);
+      object.updateWorldMatrix(true, false);
+      modelView.multiplyMatrices(camera.matrixWorldInverse, object.matrixWorld);
+      projection = camera.projectionMatrix.elements;
+      half.copy(viewport);
+    },
+    project(formed: Vector3, scattered: Vector3, radius: number, spread: number, curve: number) {
+      formed.applyMatrix4(modelView);
+      scattered.applyMatrix4(modelView);
+      const matrix = modelView.elements;
+      const centerDepth = -matrix[14];
+      const scatterDepth = Math.max(centerDepth * .48, centerDepth - (scattered.z - matrix[14]) * .7);
+      const scatterX = ((scattered.x - matrix[12]) * 1.65 / radius + projection[8]) * scatterDepth / projection[0];
+      const scatterY = ((scattered.y - matrix[13]) * 1.65 / radius + projection[9]) * scatterDepth / projection[5];
+      const travel = MathUtils.clamp(spread, 0, 1);
+      const bend = 4 * travel * (1 - travel) * curve;
+      const depth = MathUtils.lerp(-formed.z, scatterDepth, spread);
+      if (depth <= 0.15) return false;
+      const x = MathUtils.lerp(formed.x, scatterX, spread) - (scatterY - formed.y) * bend;
+      const y = MathUtils.lerp(formed.y, scatterY, spread) + (scatterX - formed.x) * bend;
+      point.set((projection[0] * x / depth - projection[8]) * half.x,
+        (projection[5] * y / depth - projection[9]) * half.y);
+      return true;
+    },
+  };
+}
+
+// An isotropic cloud in camera space, wide enough to extend beyond all four corners.
+export const scatterProjection = `
+  vec4 scatterViewPosition(vec3 position, float radius) {
+    vec3 offset = mat3(modelViewMatrix) * position;
+    vec2 screen = offset.xy * (1.65 / radius);
+
+    float centerDepth = -modelViewMatrix[3].z;
+    float depth = max(centerDepth * .48, centerDepth - offset.z * .7);
+    screen += projectionMatrix[2].xy;
+    vec2 projectionScale = vec2(projectionMatrix[0][0], projectionMatrix[1][1]);
+    return vec4(screen * depth / projectionScale, -depth, 1.);
+  }
+
+  float spreadForSize(vec4 phases, float size) {
+    float lane = clamp(size, 0., 1.) * 3.;
+    return mix(phases.x, phases.y, min(lane, 1.))
+      + (phases.z - phases.y) * clamp(lane - 1., 0., 1.)
+      + (phases.w - phases.z) * clamp(lane - 2., 0., 1.);
+  }
+
+  vec4 particleFlight(vec4 formed, vec4 scattered, float spread, float curve) {
+    vec4 point = mix(formed, scattered, spread);
+    float travel = clamp(spread, 0., 1.);
+    vec2 displacement = scattered.xy - formed.xy;
+    point.xy += vec2(-displacement.y, displacement.x) * (4. * travel * (1. - travel) * curve);
+    return point;
+  }
+`;
+

@@ -3,6 +3,7 @@ import {useFrame} from '@react-three/fiber';
 import * as T from 'three';
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type {HangingSpot, OrnamentKind} from './ornamentLayout';
+import { createSpring, springTo } from './sceneMotion';
 
 const gold = '#eab859', ivory = '#fff0cf', cherry = '#b72239';
 type Paint = (u:number,v:number,triangle:number)=>string;
@@ -84,24 +85,29 @@ export function HangingOrnaments({kind,spots,scattered}:{kind:OrnamentKind;spots
   const mesh=useRef<T.InstancedMesh>(null);
   const geometry=useMemo(()=>mergeGeometries(models[kind]()),[kind]);
   const dummy=useMemo(()=>new T.Object3D(),[]);
-  const spread=useRef(0);
+  const springs = useMemo(() => spots.map(() => createSpring()), [spots]);
+  const modelScale = kind === 'bell' ? 1.18 : 1;
   useFrame(({clock},dt)=>{
-    if(!mesh.current)return;
-    spread.current=T.MathUtils.damp(spread.current,scattered?1:0,2,dt);
-    const mix=spread.current,time=clock.elapsedTime;
+    const instances = mesh.current;
+    if (!instances) return;
+    const target = scattered ? 1 : 0;
+    const time = clock.elapsedTime;
     spots.forEach(({position,angle,size,phase},i)=>{
+      const scale = size * modelScale;
+      const mix = springTo(springs[i], target, 3.05 / scale, dt);
+      const travel = T.MathUtils.clamp(mix, 0, 1);
       const radius=15+5*Math.cos(phase);
       dummy.position.set(
         T.MathUtils.lerp(position.x,radius*Math.sin(angle+.7),mix),
-        T.MathUtils.lerp(position.y,position.y*1.55+2*Math.sin(phase),mix),
+        T.MathUtils.lerp(position.y,position.y*1.55+2*Math.sin(phase),mix) + 3.5 * travel * (1 - travel),
         T.MathUtils.lerp(position.z,radius*Math.cos(angle+.7),mix));
       dummy.rotation.set(-.09 + mix*.3*Math.cos(time+phase),angle+.12*Math.sin(time*.65+phase)+mix*Math.sin(time*.8+phase),
         (kind==='candy'?-.22:0)+.095*Math.sin(time*1.3+phase)+mix*.35*Math.cos(time+phase));
-      dummy.scale.setScalar(size*(kind==='bell'?1.18:1));
+      dummy.scale.setScalar(scale);
       dummy.updateMatrix();
-      mesh.current!.setMatrixAt(i,dummy.matrix);
+      instances.setMatrixAt(i,dummy.matrix);
     });
-    mesh.current.instanceMatrix.needsUpdate=true;
+    instances.instanceMatrix.needsUpdate=true;
   });
   return <instancedMesh ref={mesh} args={[geometry,undefined,spots.length]} frustumCulled={false}>
     <meshStandardMaterial vertexColors metalness={kind==='candy'?.08:.42} roughness={kind==='candy'?.26:.34}/>

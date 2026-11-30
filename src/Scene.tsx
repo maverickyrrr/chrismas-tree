@@ -1,14 +1,17 @@
 import { HangingOrnaments } from './HangingOrnaments';
 import { makeHangingLayout } from './ornamentLayout';
 import { GlowLights } from './GlowLights';
-import { useMemo, useRef, Suspense } from 'react';
-import { useThree, useFrame, extend } from '@react-three/fiber';
+import { TopStar } from './TopStar';
+import { particlePointerShader, useParticlePointer, type ParticlePointer } from './particlePointer';
+import { createParticleAttraction } from './particleAttraction';
+import { particleSpreadForSize, scatterProjection, writeScatterPoint } from './scatterProjection';
+import { createParticleSpread, createSpring, springTo } from './sceneMotion';
+import { useLayoutEffect, useMemo, useRef, Suspense, type RefObject } from 'react';
+import { useThree, useFrame } from '@react-three/fiber';
 import {
   OrbitControls,
 
   PerspectiveCamera,
-  shaderMaterial,
-  Float,
   Stars,
   Sparkles,
   useTexture
@@ -16,7 +19,6 @@ import {
 import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing';
 import * as THREE from 'three';
 import { MathUtils } from 'three';
-import * as random from 'maath/random';
 const mobile = window.matchMedia('(max-width: 740px)').matches;
 const hangingLayout = makeHangingLayout(mobile);
 const bodyPhotoPaths = Array.from({length: 6}, (_, i) => '/cards/winter-' + i + '.jpg');
@@ -47,29 +49,32 @@ const CONFIG = {
 };
 
 // --- Shader Material (Foliage) ---
-const FoliageMaterial = shaderMaterial(
-  { uTime: 0, uColor: new THREE.Color(CONFIG.colors.emerald), uProgress: 1 },
-  `uniform float uTime; uniform float uProgress; attribute vec3 aTargetPos; attribute float aRandom;
-  varying float vSpark; varying float vMix;
-  float cubicInOut(float t) { return t < 0.5 ? 4.0 * t * t * t : 0.5 * pow(2.0 * t - 2.0, 3.0) + 1.0; }
+const foliageVertex = `
+  uniform float uTime; uniform vec4 uSpread; attribute vec3 aTargetPos; attribute float aRandom;
+  varying float vSpark;
+  ${scatterProjection}
+  ${particlePointerShader}
   void main() {
     vSpark = aRandom;
     vec3 noise = vec3(sin(uTime * 1.5 + position.x), cos(uTime + position.y), sin(uTime * 1.5 + position.z)) * 0.15;
-    float t = cubicInOut(uProgress);
-    vec3 finalPos = mix(position, aTargetPos + noise, t);
-    vec4 mvPosition = modelViewMatrix * vec4(finalPos, 1.0);
-    gl_PointSize = (38.0 + 160.0 * pow(aRandom, 5.0)) / -mvPosition.z;
+    float pointSize = pow(aRandom, 5.);
+    float spread = spreadForSize(uSpread, sqrt(pointSize));
+    vec4 formed = modelViewMatrix * vec4(aTargetPos + noise, 1.0);
+    float curve = (fract(aRandom * 17.73) - .5) * .2;
+    vec4 mvPosition = particleFlight(formed, scatterViewPosition(position, 25.0), spread, curve);
+    gl_PointSize = (38.0 + 160.0 * pointSize) / max(1., -mvPosition.z);
     gl_Position = projectionMatrix * mvPosition;
-    vMix = t;
-  }`,
-  `uniform vec3 uColor; varying float vMix; varying float vSpark;
+    moveAttractedParticle(gl_Position);
+  }
+`;
+const foliageFragment = `
+  uniform vec3 uColor; varying float vSpark;
   void main() {
     float r = distance(gl_PointCoord, vec2(0.5)); if (r > 0.5) discard;
     vec3 finalColor = mix(vec3(0.045,0.19,0.13), uColor, pow(vSpark,3.5)) * (0.65 + 0.6*vSpark);
     gl_FragColor = vec4(finalColor, (1.0 - smoothstep(0.12,0.5,r))*0.88);
-  }`
-);
-extend({ FoliageMaterial });
+  }
+`;
 
 // --- Helper: Tree Shape ---
 const getTreePosition = () => {
@@ -82,14 +87,23 @@ const getTreePosition = () => {
 };
 
 // --- Component: Foliage ---
-const Foliage = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
-  const materialRef = useRef<any>(null);
+const Foliage = ({ state, pointer }: { state: 'CHAOS' | 'FORMED'; pointer: ParticlePointer }) => {
+  const points = useRef<THREE.Points>(null);
+  const attraction = useMemo(() => createParticleAttraction(CONFIG.counts.foliage, mobile ? 18 : 24, 6.6, mobile ? 4300 : 5600), []);
+  const formed = useMemo(() => new THREE.Vector3(), []);
+  const scattered = useMemo(() => new THREE.Vector3(), []);
+  const motion = useMemo(() => createParticleSpread([11, 8.6, 6.8, 5.4]), []);
+  const uniforms = useMemo(() => ({
+    pointerViewport: pointer.viewport,
+    uTime: { value: 0 },
+    uColor: { value: new THREE.Color(CONFIG.colors.emerald) },
+    uSpread: { value: motion.value },
+  }), [motion, pointer]);
   const { positions, targetPositions, randoms } = useMemo(() => {
     const count = CONFIG.counts.foliage;
     const positions = new Float32Array(count * 3); const targetPositions = new Float32Array(count * 3); const randoms = new Float32Array(count);
-    const spherePoints = random.inSphere(new Float32Array(count * 3), { radius: 25 }) as Float32Array;
     for (let i = 0; i < count; i++) {
-      positions[i*3] = spherePoints[i*3]; positions[i*3+1] = spherePoints[i*3+1]; positions[i*3+2] = spherePoints[i*3+2];
+      writeScatterPoint(positions, i * 3, 25);
       let [tx, ty, tz] = getTreePosition();
       const ribbon = i % 7 === 0;
       if (ribbon) {
@@ -103,22 +117,34 @@ const Foliage = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
     }
     return { positions, targetPositions, randoms };
   }, []);
-  useFrame((rootState, delta) => {
-    if (materialRef.current) {
-      materialRef.current.uTime = rootState.clock.elapsedTime;
-      const targetProgress = state === 'FORMED' ? 1 : 0;
-      materialRef.current.uProgress = MathUtils.damp(materialRef.current.uProgress, targetProgress, 1.5, delta);
-    }
+  useFrame(({ clock, camera }, delta) => {
+    motion.update(state === 'CHAOS' ? 1 : 0, delta);
+    const time = clock.elapsedTime;
+    uniforms.uTime.value = time;
+    if (!points.current) return;
+    attraction.update(points.current, camera, pointer, delta, (index, projector) => {
+      const offset = index * 3;
+      const seed = randoms[index];
+      const angle = seed * 17.73;
+      const spread = particleSpreadForSize(motion.value, seed ** 2.5);
+      formed.fromArray(targetPositions, offset);
+      scattered.fromArray(positions, offset);
+      formed.x += Math.sin(time * 1.5 + scattered.x) * .15;
+      formed.y += Math.cos(time + scattered.y) * .15;
+      formed.z += Math.sin(time * 1.5 + scattered.z) * .15;
+      return projector.project(formed, scattered, 25, spread, (angle - Math.floor(angle) - .5) * .2);
+    });
   });
   return (
-    <points>
+    <points ref={points} frustumCulled={false}>
       <bufferGeometry>
         <bufferAttribute attach="attributes-position" args={[positions, 3]} />
         <bufferAttribute attach="attributes-aTargetPos" args={[targetPositions, 3]} />
         <bufferAttribute attach="attributes-aRandom" args={[randoms, 1]} />
+        <primitive object={attraction.offsets} attach="attributes-attractionOffset" />
       </bufferGeometry>
-      {/* @ts-ignore */}
-      <foliageMaterial ref={materialRef} transparent depthWrite={false} blending={THREE.AdditiveBlending} />
+      <shaderMaterial uniforms={uniforms} vertexShader={foliageVertex} fragmentShader={foliageFragment}
+        transparent depthWrite={false} blending={THREE.AdditiveBlending} />
     </points>
   );
 };
@@ -131,29 +157,35 @@ const PhotoOrnaments = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
 
   const borderGeometry = useMemo(() => new THREE.PlaneGeometry(1.2, 1.5), []);
   const photoGeometry = useMemo(() => new THREE.PlaneGeometry(1, 1), []);
+  const poses = useMemo(() => ({
+    wobble: new THREE.Euler(),
+    resting: new THREE.Quaternion(),
+    tumbling: new THREE.Quaternion(),
+  }), []);
 
   const data = useMemo(() => {
+    const resting = new THREE.Object3D();
+    const outward = new THREE.Vector3();
     return new Array(count).fill(0).map((_, i) => {
       const chaosPos = new THREE.Vector3((Math.random()-0.5)*70, (Math.random()-0.5)*70, (Math.random()-0.5)*70);
       const targetPos = hangingLayout.photo[i].position;
       const isBig = i % 4 === 0;
       const baseScale = isBig ? 1.15 : 0.8 + Math.random() * 0.25;
-      const weight = 0.8 + Math.random() * 1.2;
       const borderColor = CONFIG.colors.borders[Math.floor(Math.random() * CONFIG.colors.borders.length)];
+      resting.position.copy(targetPos);
+      resting.lookAt(outward.set(targetPos.x * 2, targetPos.y + 0.5, targetPos.z * 2));
 
       const rotationSpeed = {
         x: (Math.random() - 0.5) * 1.0,
         y: (Math.random() - 0.5) * 1.0,
         z: (Math.random() - 0.5) * 1.0
       };
-      const chaosRotation = new THREE.Euler(Math.random()*Math.PI, Math.random()*Math.PI, Math.random()*Math.PI);
-
       return {
-        chaosPos, targetPos, scale: baseScale, weight,
+        chaosPos, targetPos, scale: baseScale,
         textureIndex: i % textures.length,
         borderColor,
-        currentPos: targetPos.clone(),
-        chaosRotation,
+        motion: createSpring(),
+        formedRotation: resting.quaternion.clone(),
         rotationSpeed,
         wobbleOffset: Math.random() * 10,
         wobbleSpeed: 0.5 + Math.random() * 0.5
@@ -163,37 +195,35 @@ const PhotoOrnaments = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
 
   useFrame((stateObj, delta) => {
     if (!groupRef.current) return;
-    const isFormed = state === 'FORMED';
+    const target = state === 'CHAOS' ? 1 : 0;
     const time = stateObj.clock.elapsedTime;
 
     groupRef.current.children.forEach((group, i) => {
-      const objData = data[i];
-      const target = isFormed ? objData.targetPos : objData.chaosPos;
+      const photo = data[i];
+      const spread = springTo(photo.motion, target, 2.7 / photo.scale, delta);
+      const travel = MathUtils.clamp(spread, 0, 1);
+      group.position.lerpVectors(photo.targetPos, photo.chaosPos, spread);
+      group.position.y += 4.5 * travel * (1 - travel);
 
-      objData.currentPos.lerp(target, delta * (isFormed ? 0.8 * objData.weight : 0.5));
-      group.position.copy(objData.currentPos);
-
-      if (isFormed) {
-         const targetLookPos = new THREE.Vector3(group.position.x * 2, group.position.y + 0.5, group.position.z * 2);
-         group.lookAt(targetLookPos);
-
-         const wobbleX = Math.sin(time * objData.wobbleSpeed + objData.wobbleOffset) * 0.05;
-         const wobbleZ = Math.cos(time * objData.wobbleSpeed * 0.8 + objData.wobbleOffset) * 0.05;
-         group.rotation.x += wobbleX;
-         group.rotation.z += wobbleZ;
-
-      } else {
-         group.rotation.x += delta * objData.rotationSpeed.x;
-         group.rotation.y += delta * objData.rotationSpeed.y;
-         group.rotation.z += delta * objData.rotationSpeed.z;
-      }
+      const turn = travel * delta;
+      poses.tumbling.setFromEuler(poses.wobble.set(
+        turn * photo.rotationSpeed.x,
+        turn * photo.rotationSpeed.y,
+        turn * photo.rotationSpeed.z,
+      ));
+      group.quaternion.multiply(poses.tumbling);
+      const wobbleX = Math.sin(time * photo.wobbleSpeed + photo.wobbleOffset) * 0.05;
+      const wobbleZ = Math.cos(time * photo.wobbleSpeed * 0.8 + photo.wobbleOffset) * 0.05;
+      poses.tumbling.setFromEuler(poses.wobble.set(wobbleX, 0, wobbleZ));
+      poses.resting.copy(photo.formedRotation).multiply(poses.tumbling);
+      group.quaternion.slerp(poses.resting, 1 - Math.exp(-5 * (1 - travel) * delta));
     });
   });
 
   return (
     <group ref={groupRef}>
       {data.map((obj, i) => (
-        <group key={i} scale={[obj.scale, obj.scale, obj.scale]} rotation={state === 'CHAOS' ? obj.chaosRotation : [0,0,0]}>
+        <group key={i} scale={obj.scale} quaternion={obj.formedRotation}>
           {/* 正面 */}
           <group position={[0, 0, 0.015]}>
             <mesh geometry={photoGeometry}>
@@ -228,58 +258,30 @@ const PhotoOrnaments = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
   );
 };
 
-// --- Component: Top Star (No Photo, Pure Gold 3D Star) ---
-const TopStar = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
-  const groupRef = useRef<THREE.Group>(null);
-
-  const starShape = useMemo(() => {
-    const shape = new THREE.Shape();
-    const outerRadius = 1.3; const innerRadius = 0.7; const points = 5;
-    for (let i = 0; i < points * 2; i++) {
-      const radius = i % 2 === 0 ? outerRadius : innerRadius;
-      const angle = (i / (points * 2)) * Math.PI * 2 + Math.PI / 2;
-      i === 0 ? shape.moveTo(radius*Math.cos(angle), radius*Math.sin(angle)) : shape.lineTo(radius*Math.cos(angle), radius*Math.sin(angle));
-    }
-    shape.closePath();
-    return shape;
-  }, []);
-
-  const starGeometry = useMemo(() => {
-    return new THREE.ExtrudeGeometry(starShape, {
-      depth: 0.4, // 增加一点厚度
-      bevelEnabled: true, bevelThickness: 0.1, bevelSize: 0.1, bevelSegments: 3,
-    });
-  }, [starShape]);
-
-  // 纯金材质
-  const goldMaterial = useMemo(() => new THREE.MeshStandardMaterial({
-    color: CONFIG.colors.gold,
-    emissive: CONFIG.colors.gold,
-    emissiveIntensity: 0.48, // 适中亮度，既发光又有质感
-    roughness: 0.1,
-    metalness: 0.42,
-  }), []);
-
-  useFrame((_, delta) => {
-    if (groupRef.current) {
-      groupRef.current.rotation.y = Math.sin(performance.now() * 0.0005) * 0.45;
-      const targetScale = state === 'FORMED' ? 1 : 0;
-      groupRef.current.scale.lerp(new THREE.Vector3(targetScale, targetScale, targetScale), delta * 3);
-    }
-  });
-
-  return (
-    <group ref={groupRef} position={[0, CONFIG.tree.height / 2 + 1.8, 0]}>
-      <Float speed={2} rotationIntensity={0.2} floatIntensity={0.2}>
-        <mesh geometry={starGeometry} material={goldMaterial} />
-      </Float>
-    </group>
-  );
-};
-
 // --- Main Scene Experience ---
-export const Experience = ({ sceneState, rotationSpeed }: { sceneState: 'CHAOS' | 'FORMED', rotationSpeed: number }) => {
+export const Experience = ({ sceneState, rotationSpeed, formedFrame }: {
+  sceneState: 'CHAOS' | 'FORMED';
+  rotationSpeed: number;
+  formedFrame: RefObject<HTMLDivElement>;
+}) => {
   const controlsRef = useRef<any>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera>(null);
+  const framingDistance = useRef(40);
+  const pointer = useParticlePointer();
+  const [width, height] = useThree(s => [s.size.width, s.size.height]);
+
+  useLayoutEffect(() => {
+    const frame = formedFrame.current;
+    const camera = cameraRef.current;
+    if (!frame || !camera || !width || !height || !frame.offsetWidth || !frame.offsetHeight) return;
+
+    // Keep the tree's destination fixed inside the full canvas in both states.
+    const distance = Math.max(40, 28 * frame.offsetHeight / frame.offsetWidth);
+    camera.position.multiplyScalar(distance / framingDistance.current);
+    framingDistance.current = distance;
+    camera.setViewOffset(frame.offsetWidth, frame.offsetHeight, -frame.offsetLeft, -frame.offsetTop, width, height);
+  }, [formedFrame, width, height]);
+
   useFrame((_,delta) => {
     if (rotationSpeed && controlsRef.current) {
       controlsRef.current.setAzimuthalAngle(controlsRef.current.getAzimuthalAngle() + rotationSpeed * Math.min(delta, 0.05) * 30);
@@ -287,12 +289,13 @@ export const Experience = ({ sceneState, rotationSpeed }: { sceneState: 'CHAOS' 
     }
   });
 
-  const [width,height] = useThree(s => [s.size.width,s.size.height]);
-  const distance = Math.max(40, 28*height/width);
   return (
     <>
-      <PerspectiveCamera makeDefault position={[0, 2, distance]} fov={44} />
-      <OrbitControls ref={controlsRef} enablePan={false} enableZoom={true} minDistance={21} maxDistance={Math.max(82,distance*1.5)} autoRotate={rotationSpeed === 0 && sceneState === 'FORMED'} autoRotateSpeed={0.3} maxPolarAngle={Math.PI / 1.7} />
+      <PerspectiveCamera ref={cameraRef} makeDefault manual position={[0, 2, 40]} fov={44} />
+      <OrbitControls ref={controlsRef} enablePan={false} enableZoom={true} minDistance={21}
+        maxDistance={Math.max(82, 42 * height / Math.max(1, width))}
+        touches={{ ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE }}
+        autoRotate={rotationSpeed === 0 && sceneState === 'FORMED'} autoRotateSpeed={0.3} maxPolarAngle={Math.PI / 1.7} />
 
       
       <Stars radius={100} depth={50} count={600} factor={4} saturation={0} fade speed={1} />
@@ -304,14 +307,14 @@ export const Experience = ({ sceneState, rotationSpeed }: { sceneState: 'CHAOS' 
       <pointLight position={[0, -20, 10]} intensity={30} color="#ffffff" />
 
       <group position={[0, -1, 0]}>
-        <Foliage state={sceneState} />
+        <Foliage state={sceneState} pointer={pointer} />
         <Suspense fallback={null}>
            <PhotoOrnaments state={sceneState} />
            {(['candy','star','bell'] as const).map(kind => (
              <HangingOrnaments key={kind} kind={kind} spots={hangingLayout[kind]} scattered={sceneState === 'CHAOS'} />
            ))}
-           <GlowLights state={sceneState} count={CONFIG.counts.lights} />
-           <TopStar state={sceneState} />
+           <GlowLights state={sceneState} count={CONFIG.counts.lights} pointer={pointer} />
+           <TopStar formed={sceneState === 'FORMED'} height={CONFIG.tree.height / 2 + 1.8} />
         </Suspense>
         <Sparkles count={160} scale={46} size={1.8} speed={0.4} opacity={0.4} color={CONFIG.colors.silver} />
       </group>
