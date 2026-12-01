@@ -4,6 +4,7 @@ import * as T from 'three';
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type {HangingSpot, OrnamentKind} from './ornamentLayout';
 import type { ParticlePointer } from './particlePointer';
+import { attractionFalloff, createAttractionMotion, followAttraction, returnAttraction } from './attractionMotion';
 import { createSpring, springTo } from './sceneMotion';
 
 const gold = '#eab859', ivory = '#fff0cf', cherry = '#b72239';
@@ -93,7 +94,7 @@ export function HangingOrnaments({ kind, spots, scattered, pointer }: {
   const dummy=useMemo(()=>new T.Object3D(),[]);
   const springs = useMemo(() => spots.map(() => createSpring()), [spots]);
   const pull = useMemo(() => ({
-    offsets: spots.map(() => ({ x: createSpring(), y: createSpring() })),
+    offsets: spots.map(() => createAttractionMotion()),
     toScreen: new T.Matrix4(),
     fromScreen: new T.Matrix4(),
     projected: new T.Vector3(),
@@ -107,11 +108,13 @@ export function HangingOrnaments({ kind, spots, scattered, pointer }: {
     const time = clock.elapsedTime;
     const attracting = pointer.active && pointer.cooldown === 0 && releaseId.current === pointer.releaseId;
     releaseId.current = pointer.releaseId;
-    const moving = attracting || pull.offsets.some(({ x, y }) =>
-      x.position !== 0 || y.position !== 0 || x.velocity !== 0 || y.velocity !== 0);
+    const moving = attracting || pull.offsets.some(({ x, y, returning }) =>
+      returning !== null || x.position !== 0 || y.position !== 0 || x.velocity !== 0 || y.velocity !== 0);
     const half = pointer.viewport.value;
-    const pullRadius = pointer.radius * .9;
+    const pullRadius = pointer.radius * 1.18;
     const limit = (pointer.touch ? 13 : 18) / modelScale;
+    const frequency = 11 / modelScale;
+    const decay = Math.exp(-frequency * dt);
     if (moving) {
       camera.updateWorldMatrix(true, false);
       instances.updateWorldMatrix(true, false);
@@ -132,19 +135,21 @@ export function HangingOrnaments({ kind, spots, scattered, pointer }: {
         const visible = projected.z > -1 && projected.z < 1;
         let targetX = 0;
         let targetY = 0;
+        let strength = 0;
         if (attracting && visible) {
           const x = pointer.position.x - projected.x * half.x;
           const y = pointer.position.y - projected.y * half.y;
           const distance = Math.hypot(x, y);
-          const strength = 1 - T.MathUtils.smoothstep(distance, pullRadius * .28, pullRadius);
+          strength = attractionFalloff(distance, pullRadius);
           const movement = strength * Math.min(.5, limit / Math.max(1, distance));
           targetX = x * movement;
           targetY = y * movement;
         }
         const offset = pull.offsets[i];
-        const frequency = targetX || targetY ? 11 / modelScale : 7;
-        const x = springTo(offset.x, targetX, frequency, dt);
-        const y = springTo(offset.y, targetY, frequency, dt);
+        if (strength > 0) followAttraction(offset, targetX, targetY, frequency, decay, dt);
+        else returnAttraction(offset, dt, i % 2 ? 1 : -1, limit * .24, .28);
+        const x = offset.x.position;
+        const y = offset.y.position;
         if (visible && (x || y)) {
           // Shift the model in the projected plane while keeping its depth.
           projected.x += x / half.x;

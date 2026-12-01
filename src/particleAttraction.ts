@@ -1,23 +1,15 @@
 import { BufferAttribute, DynamicDrawUsage, MathUtils, type Camera, type Points } from 'three';
-import { createSpring } from './sceneMotion';
+import { attractionFalloff, createAttractionMotion, followAttraction, returnAttraction, type AttractionMotion } from './attractionMotion';
 import { createParticleProjector } from './scatterProjection';
 import type { ParticlePointer } from './particlePointer';
 
-type Spring = ReturnType<typeof createSpring>;
 type Projector = ReturnType<typeof createParticleProjector>;
 type ProjectParticle = (index: number, projector: Projector) => boolean;
-
-function glide(spring: Spring, target: number, frequency: number, decay: number, delta: number) {
-  const displacement = spring.position - target;
-  const slope = spring.velocity + frequency * displacement;
-  spring.position = target + (displacement + slope * delta) * decay;
-  spring.velocity = (spring.velocity - frequency * slope * delta) * decay;
-}
 
 export function createParticleAttraction(count: number, frequency: number) {
   const offsets = new BufferAttribute(new Float32Array(count * 2), 2).setUsage(DynamicDrawUsage);
   const projector = createParticleProjector();
-  const particles = new Map<number, { x: Spring; y: Spring; nearX: number; nearY: number; following: boolean }>();
+  const particles = new Map<number, { motion: AttractionMotion; nearX: number; nearY: number }>();
   let searchDelay = 0;
   let nextIndex = 0;
   let releaseId = -1;
@@ -36,40 +28,39 @@ export function createParticleAttraction(count: number, frequency: number) {
       }
 
       const cursor = pointer.position;
+      const radius = pointer.radius * 1.4;
       const start = points.geometry.drawRange.start;
       const end = Math.min(count, start + points.geometry.drawRange.count);
       if (accepts) projector.prepare(points, camera, pointer.viewport.value);
       let firstChanged = count;
       let lastChanged = -1;
       const followDecay = Math.exp(-frequency * delta);
-      const releaseSpeed = 6.8;
-      const releaseDecay = Math.exp(-releaseSpeed * delta);
 
       for (const [index, particle] of particles) {
-        let x = 0;
-        let y = 0;
-        if (particle.following) {
-          const visible = accepts && index >= start && index < end && project(index, projector);
-          if (visible) {
-            x = cursor.x + particle.nearX - projector.point.x;
-            y = cursor.y + particle.nearY - projector.point.y;
-          }
-          if (!visible || Math.hypot(x, y) > pointer.reach) {
-            x = y = 0;
-            particle.following = false;
-            particle.x.velocity = particle.y.velocity = 0;
-          }
+        const motion = particle.motion;
+        let home = false;
+        let strength = 0;
+        let targetX = 0;
+        let targetY = 0;
+        if (!motion.returning && accepts && index >= start && index < end && project(index, projector)) {
+          const gapX = cursor.x - projector.point.x;
+          const gapY = cursor.y - projector.point.y;
+          targetX = gapX + particle.nearX;
+          targetY = gapY + particle.nearY;
+          const distance = Math.hypot(gapX - motion.x.position, gapY - motion.y.position);
+          const reach = Math.hypot(targetX, targetY);
+          strength = attractionFalloff(distance, radius)
+            * (1 - MathUtils.smootherstep(reach, pointer.reach * .70, pointer.reach * 1.28));
         }
-
-        const speed = particle.following ? frequency : releaseSpeed;
-        const decay = particle.following ? followDecay : releaseDecay;
+        if (strength > 0) {
+          followAttraction(motion, targetX * strength, targetY * strength, frequency, followDecay, delta);
+        } else {
+          home = returnAttraction(motion, delta, index % 2 ? 1 : -1, pointer.radius * .48);
+        }
         const previousX = offsets.getX(index);
         const previousY = offsets.getY(index);
-        glide(particle.x, x, speed, decay, delta);
-        glide(particle.y, y, speed, decay, delta);
-        const home = !particle.following && Math.hypot(particle.x.position, particle.y.position) < .05;
-        const nextX = home ? 0 : particle.x.position;
-        const nextY = home ? 0 : particle.y.position;
+        const nextX = motion.x.position;
+        const nextY = motion.y.position;
         if (home || Math.abs(nextX - previousX) > .008 || Math.abs(nextY - previousY) > .008) {
           offsets.setXY(index, nextX, nextY);
           firstChanged = Math.min(firstChanged, index);
@@ -85,18 +76,18 @@ export function createParticleAttraction(count: number, frequency: number) {
       if (!accepts || searchDelay > 0) return;
       if (nextIndex < start || nextIndex >= end) nextIndex = start;
       const batchEnd = Math.min(end, nextIndex + 4400);
-      const radiusSquared = pointer.radius * pointer.radius;
+      const radiusSquared = radius * radius;
       // Scan every point in the projected column, spreading the work across frames.
       for (let index = nextIndex; index < batchEnd; index++) {
         if (particles.has(index) || !project(index, projector)) continue;
         const x = projector.point.x - cursor.x;
         const y = projector.point.y - cursor.y;
         const distance = x * x + y * y;
-        if (distance <= radiusSquared) {
+        if (distance < radiusSquared) {
           const spacing = MathUtils.lerp(.28, .62, distance / radiusSquared);
           const turn = ((index % 11) - 5) * .012;
           particles.set(index, {
-            x: createSpring(), y: createSpring(), nearX: x * spacing - y * turn, nearY: y * spacing + x * turn, following: true,
+            motion: createAttractionMotion(), nearX: x * spacing - y * turn, nearY: y * spacing + x * turn,
           });
         }
       }
