@@ -2,18 +2,18 @@ import { HangingOrnaments } from './HangingOrnaments';
 import { makeHangingLayout } from './ornamentLayout';
 import { GlowLights } from './GlowLights';
 import { TopStar } from './TopStar';
+import { SceneSpecks } from './SceneSpecks';
 import { particlePointerShader, useParticlePointer, type ParticlePointer } from './particlePointer';
 import { createParticleAttraction } from './particleAttraction';
 import { particleSpreadForSize, scatterProjection, writeScatterPoint } from './scatterProjection';
 import { createParticleSpread, createSpring, springTo } from './sceneMotion';
+import { createPointRasterUniforms, pointCoverageFragment, pointCoverageVertex, updatePointRasterUniforms } from './pointCoverage';
 import { useLayoutEffect, useMemo, useRef, Suspense, type RefObject } from 'react';
 import { useThree, useFrame } from '@react-three/fiber';
 import {
   OrbitControls,
 
   PerspectiveCamera,
-  Stars,
-  Sparkles,
   useTexture
 } from '@react-three/drei';
 import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing';
@@ -28,7 +28,6 @@ const CONFIG = {
   colors: {
     emerald: '#df9f43', // 纯正祖母绿
     gold: '#f8cc83',
-    silver: '#ECEFF1',
     red: '#D32F2F',
     green: '#2E7D32',
     white: '#FFFFFF',   // 纯白色
@@ -51,9 +50,12 @@ const CONFIG = {
 // --- Shader Material (Foliage) ---
 const foliageVertex = `
   uniform float uTime; uniform vec4 uSpread; attribute vec3 aTargetPos; attribute float aRandom;
-  varying float vSpark;
+  uniform float uExtraOpacity;
+  uniform int uReducedCount;
+  varying float vSpark; varying float vStrength;
   ${scatterProjection}
   ${particlePointerShader}
+  ${pointCoverageVertex}
   void main() {
     vSpark = aRandom;
     vec3 noise = vec3(sin(uTime * 1.5 + position.x), cos(uTime + position.y), sin(uTime * 1.5 + position.z)) * 0.15;
@@ -62,17 +64,21 @@ const foliageVertex = `
     vec4 formed = modelViewMatrix * vec4(aTargetPos + noise, 1.0);
     float curve = (fract(aRandom * 17.73) - .5) * .2;
     vec4 mvPosition = particleFlight(formed, scatterViewPosition(position, 25.0), spread, curve);
-    gl_PointSize = (38.0 + 160.0 * pointSize) / max(1., -mvPosition.z);
     gl_Position = projectionMatrix * mvPosition;
     moveAttractedParticle(gl_Position);
+    float pixels = pointPixelRatio * (38.0 + 160.0 * pointSize) / max(1., -mvPosition.z);
+    float diameter = max(2., pixels);
+    vStrength = min(1., pow(pixels / diameter, 2.)) * (gl_VertexID < uReducedCount ? 1. : uExtraOpacity);
+    setPointCoverage(gl_Position, diameter);
   }
 `;
 const foliageFragment = `
-  uniform vec3 uColor; varying float vSpark;
+  uniform vec3 uColor; varying float vSpark; varying float vStrength;
+  ${pointCoverageFragment}
   void main() {
-    float r = distance(gl_PointCoord, vec2(0.5)); if (r > 0.5) discard;
+    float r = distance(pointCoord(), vec2(0.5)); if (r > 0.54) discard;
     vec3 finalColor = mix(vec3(0.045,0.19,0.13), uColor, pow(vSpark,3.5)) * (0.65 + 0.6*vSpark);
-    gl_FragColor = vec4(finalColor, (1.0 - smoothstep(0.12,0.5,r))*0.88);
+    gl_FragColor = vec4(finalColor, (1.0 - smoothstep(0.12,0.54,r)) * vStrength * .88);
   }
 `;
 
@@ -87,18 +93,27 @@ const getTreePosition = () => {
 };
 
 // --- Component: Foliage ---
-const Foliage = ({ state, pointer }: { state: 'CHAOS' | 'FORMED'; pointer: ParticlePointer }) => {
+const reducedFoliageCount = Math.floor(CONFIG.counts.foliage * .65);
+
+const Foliage = ({ state, pointer, extraOpacity }: {
+  state: 'CHAOS' | 'FORMED';
+  pointer: ParticlePointer;
+  extraOpacity: { value: number };
+}) => {
   const points = useRef<THREE.Points>(null);
-  const attraction = useMemo(() => createParticleAttraction(CONFIG.counts.foliage, mobile ? 18 : 24, 6.6, mobile ? 4300 : 5600), []);
+  const attraction = useMemo(() => createParticleAttraction(CONFIG.counts.foliage, 9.1), []);
   const formed = useMemo(() => new THREE.Vector3(), []);
   const scattered = useMemo(() => new THREE.Vector3(), []);
   const motion = useMemo(() => createParticleSpread([11, 8.6, 6.8, 5.4]), []);
   const uniforms = useMemo(() => ({
+    ...createPointRasterUniforms(),
     pointerViewport: pointer.viewport,
     uTime: { value: 0 },
     uColor: { value: new THREE.Color(CONFIG.colors.emerald) },
     uSpread: { value: motion.value },
-  }), [motion, pointer]);
+    uExtraOpacity: extraOpacity,
+    uReducedCount: { value: reducedFoliageCount },
+  }), [motion, pointer, extraOpacity]);
   const { positions, targetPositions, randoms } = useMemo(() => {
     const count = CONFIG.counts.foliage;
     const positions = new Float32Array(count * 3); const targetPositions = new Float32Array(count * 3); const randoms = new Float32Array(count);
@@ -136,7 +151,7 @@ const Foliage = ({ state, pointer }: { state: 'CHAOS' | 'FORMED'; pointer: Parti
     });
   });
   return (
-    <points ref={points} frustumCulled={false}>
+    <points ref={points} frustumCulled={false} onBeforeRender={renderer => updatePointRasterUniforms(renderer, uniforms)}>
       <bufferGeometry>
         <bufferAttribute attach="attributes-position" args={[positions, 3]} />
         <bufferAttribute attach="attributes-aTargetPos" args={[targetPositions, 3]} />
@@ -268,6 +283,7 @@ export const Experience = ({ sceneState, rotationSpeed, formedFrame }: {
   const cameraRef = useRef<THREE.PerspectiveCamera>(null);
   const framingDistance = useRef(40);
   const pointer = useParticlePointer();
+  const extraOpacity = useMemo(() => ({ value: 1 }), []);
   const [width, height] = useThree(s => [s.size.width, s.size.height]);
 
   useLayoutEffect(() => {
@@ -298,7 +314,7 @@ export const Experience = ({ sceneState, rotationSpeed, formedFrame }: {
         autoRotate={rotationSpeed === 0 && sceneState === 'FORMED'} autoRotateSpeed={0.3} maxPolarAngle={Math.PI / 1.7} />
 
       
-      <Stars radius={100} depth={50} count={600} factor={4} saturation={0} fade speed={1} />
+      <SceneSpecks pointer={pointer} distant />
       <directionalLight position={[3,9,7]} intensity={2.1} color="#ffdeb3" />
 
       <ambientLight intensity={1.3} color="#fff1d2" />
@@ -307,21 +323,21 @@ export const Experience = ({ sceneState, rotationSpeed, formedFrame }: {
       <pointLight position={[0, -20, 10]} intensity={30} color="#ffffff" />
 
       <group position={[0, -1, 0]}>
-        <Foliage state={sceneState} pointer={pointer} />
+        <Foliage state={sceneState} pointer={pointer} extraOpacity={extraOpacity} />
         <Suspense fallback={null}>
            <PhotoOrnaments state={sceneState} />
            {(['candy','star','bell'] as const).map(kind => (
-             <HangingOrnaments key={kind} kind={kind} spots={hangingLayout[kind]} scattered={sceneState === 'CHAOS'} />
+             <HangingOrnaments key={kind} kind={kind} spots={hangingLayout[kind]} scattered={sceneState === 'CHAOS'} pointer={pointer} />
            ))}
            <GlowLights state={sceneState} count={CONFIG.counts.lights} pointer={pointer} />
            <TopStar formed={sceneState === 'FORMED'} height={CONFIG.tree.height / 2 + 1.8} />
         </Suspense>
-        <Sparkles count={160} scale={46} size={1.8} speed={0.4} opacity={0.4} color={CONFIG.colors.silver} />
+        <SceneSpecks pointer={pointer} />
       </group>
 
-      <AdaptiveQuality />
+      <AdaptiveQuality extraOpacity={extraOpacity} />
       {!mobile && <EffectComposer multisampling={0}>
-        <Bloom luminanceThreshold={0.8} luminanceSmoothing={0.1} intensity={0.5} radius={0.5} mipmapBlur />
+        <Bloom luminanceThreshold={0.8} luminanceSmoothing={0.22} intensity={0.5} radius={0.5} mipmapBlur />
         <Vignette eskil={false} offset={0.1} darkness={0.2} />
       </EffectComposer>}
     </>
@@ -329,24 +345,31 @@ export const Experience = ({ sceneState, rotationSpeed, formedFrame }: {
 };
 
 
-function AdaptiveQuality() {
+function AdaptiveQuality({ extraOpacity }: { extraOpacity: { value: number } }) {
   const setDpr = useThree(s => s.setDpr);
-  const sample = useRef({time: 0, frames: 0, reduced: false});
+  const sample = useRef({ time: 0, frames: 0, fade: 0, phase: 'measure' as 'measure' | 'fade' | 'done' });
   useFrame((s, dt) => {
-    if (sample.current.reduced || s.clock.elapsedTime < 3 || dt > 1) return;
-    sample.current.time += dt;
-    sample.current.frames++;
-    if (sample.current.time > 2) {
-      if (sample.current.frames / sample.current.time < 29) {
+    const current = sample.current;
+    if (current.phase === 'done' || s.clock.elapsedTime < 3 || dt > 1) return;
+    if (current.phase === 'fade') {
+      current.fade = Math.min(1, current.fade + dt / .8);
+      extraOpacity.value = 1 - MathUtils.smoothstep(current.fade, 0, 1);
+      if (current.fade === 1) {
         setDpr(0.8);
-        sample.current.reduced = true;
+        current.phase = 'done';
         s.scene.traverse(object => {
           if (object instanceof THREE.Points && object.geometry.getAttribute('aTargetPos')) {
-            object.geometry.setDrawRange(0,Math.floor(CONFIG.counts.foliage*.65));
+            object.geometry.setDrawRange(0, reducedFoliageCount);
           }
         });
       }
-      sample.current.frames = sample.current.time = 0;
+      return;
+    }
+    current.time += dt;
+    current.frames++;
+    if (current.time > 2) {
+      if (current.frames / current.time < 29) current.phase = 'fade';
+      current.frames = current.time = 0;
     }
   });
   return null;

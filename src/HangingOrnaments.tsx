@@ -3,6 +3,7 @@ import {useFrame} from '@react-three/fiber';
 import * as T from 'three';
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type {HangingSpot, OrnamentKind} from './ornamentLayout';
+import type { ParticlePointer } from './particlePointer';
 import { createSpring, springTo } from './sceneMotion';
 
 const gold = '#eab859', ivory = '#fff0cf', cherry = '#b72239';
@@ -81,17 +82,42 @@ function bell(){
 }
 const models={candy,star,bell};
 
-export function HangingOrnaments({kind,spots,scattered}:{kind:OrnamentKind;spots:HangingSpot[];scattered:boolean}){
+export function HangingOrnaments({ kind, spots, scattered, pointer }: {
+  kind: OrnamentKind;
+  spots: HangingSpot[];
+  scattered: boolean;
+  pointer: ParticlePointer;
+}) {
   const mesh=useRef<T.InstancedMesh>(null);
   const geometry=useMemo(()=>mergeGeometries(models[kind]()),[kind]);
   const dummy=useMemo(()=>new T.Object3D(),[]);
   const springs = useMemo(() => spots.map(() => createSpring()), [spots]);
+  const pull = useMemo(() => ({
+    offsets: spots.map(() => ({ x: createSpring(), y: createSpring() })),
+    toScreen: new T.Matrix4(),
+    fromScreen: new T.Matrix4(),
+    projected: new T.Vector3(),
+  }), [spots]);
+  const releaseId = useRef(pointer.releaseId);
   const modelScale = kind === 'bell' ? 1.18 : 1;
-  useFrame(({clock},dt)=>{
+  useFrame(({clock, camera},dt)=>{
     const instances = mesh.current;
     if (!instances) return;
     const target = scattered ? 1 : 0;
     const time = clock.elapsedTime;
+    const attracting = pointer.active && pointer.cooldown === 0 && releaseId.current === pointer.releaseId;
+    releaseId.current = pointer.releaseId;
+    const moving = attracting || pull.offsets.some(({ x, y }) =>
+      x.position !== 0 || y.position !== 0 || x.velocity !== 0 || y.velocity !== 0);
+    const half = pointer.viewport.value;
+    const pullRadius = pointer.radius * .9;
+    const limit = (pointer.touch ? 13 : 18) / modelScale;
+    if (moving) {
+      camera.updateWorldMatrix(true, false);
+      instances.updateWorldMatrix(true, false);
+      pull.toScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(instances.matrixWorld);
+      pull.fromScreen.copy(pull.toScreen).invert();
+    }
     spots.forEach(({position,angle,size,phase},i)=>{
       const scale = size * modelScale;
       const mix = springTo(springs[i], target, 3.05 / scale, dt);
@@ -101,6 +127,31 @@ export function HangingOrnaments({kind,spots,scattered}:{kind:OrnamentKind;spots
         T.MathUtils.lerp(position.x,radius*Math.sin(angle+.7),mix),
         T.MathUtils.lerp(position.y,position.y*1.55+2*Math.sin(phase),mix) + 3.5 * travel * (1 - travel),
         T.MathUtils.lerp(position.z,radius*Math.cos(angle+.7),mix));
+      if (moving) {
+        const projected = pull.projected.copy(dummy.position).applyMatrix4(pull.toScreen);
+        const visible = projected.z > -1 && projected.z < 1;
+        let targetX = 0;
+        let targetY = 0;
+        if (attracting && visible) {
+          const x = pointer.position.x - projected.x * half.x;
+          const y = pointer.position.y - projected.y * half.y;
+          const distance = Math.hypot(x, y);
+          const strength = 1 - T.MathUtils.smoothstep(distance, pullRadius * .28, pullRadius);
+          const movement = strength * Math.min(.5, limit / Math.max(1, distance));
+          targetX = x * movement;
+          targetY = y * movement;
+        }
+        const offset = pull.offsets[i];
+        const frequency = targetX || targetY ? 11 / modelScale : 7;
+        const x = springTo(offset.x, targetX, frequency, dt);
+        const y = springTo(offset.y, targetY, frequency, dt);
+        if (visible && (x || y)) {
+          // Shift the model in the projected plane while keeping its depth.
+          projected.x += x / half.x;
+          projected.y += y / half.y;
+          dummy.position.copy(projected).applyMatrix4(pull.fromScreen);
+        }
+      }
       dummy.rotation.set(-.09 + mix*.3*Math.cos(time+phase),angle+.12*Math.sin(time*.65+phase)+mix*Math.sin(time*.8+phase),
         (kind==='candy'?-.22:0)+.095*Math.sin(time*1.3+phase)+mix*.35*Math.cos(time+phase));
       dummy.scale.setScalar(scale);

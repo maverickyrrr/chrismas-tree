@@ -40,8 +40,8 @@ export default function TreeApp() {
     </div>
     <section className="controls" aria-label="圣诞树操作">
       <p className="hint">
-        <span className="hint-mouse">慢移吸引星点 <b>·</b> 拖动旋转 <b>·</b> 滚轮缩放</span>
-        <span className="hint-touch">单指慢移吸引星点 <b>·</b> 双指旋转和缩放</span>
+        <span className="hint-mouse">移过吸引星点 <b>·</b> 拖动旋转 <b>·</b> 滚轮缩放</span>
+        <span className="hint-touch">单指扫过吸引星点 <b>·</b> 双指旋转和缩放</span>
       </p>
       <div className="actions"><button className="primary" onClick={()=>setShape(v=>v==='FORMED'?'CHAOS':'FORMED')}><span aria-hidden="true">✧</span>{shape==='FORMED'?'散开星光':'聚合成树'}</button>
       <button className="secondary" aria-pressed={camera} onClick={()=>{setStatus('');setCamera(v=>!v);}}>{camera?'关闭手势':'开启手势'}</button></div>

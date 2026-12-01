@@ -23,8 +23,8 @@ export function useParticlePointer() {
     releaseId: 0,
     target: new Vector2(),
     position: new Vector2(),
-    radius: 21,
-    reach: 110,
+    radius: 65,
+    reach: 150,
     viewport: { value: new Vector2(1, 1) },
   }), []);
 
@@ -47,12 +47,12 @@ export function useParticlePointer() {
       }
 
       if (pointer.active) {
-        const elapsed = MathUtils.clamp((event.timeStamp - pointer.lastMove) / 1000, .008, .055);
+        const elapsed = MathUtils.clamp((event.timeStamp - pointer.lastMove) / 1000, .012, .08);
         const distance = Math.hypot((x - pointer.target.x) * rect.width * .5, (y - pointer.target.y) * rect.height * .5);
-        const limit = MathUtils.clamp(Math.min(rect.width, rect.height) * .55, 235, 390);
-        if (distance / elapsed > limit) {
+        const limit = MathUtils.clamp(Math.min(rect.width, rect.height) * 1.75, 780, 1450);
+        if (distance > 14 && distance / elapsed > limit) {
           pointer.releaseId++;
-          pointer.cooldown = .22;
+          pointer.cooldown = .14;
         }
       }
       pointer.target.set(x, y);
@@ -117,8 +117,8 @@ export function useParticlePointer() {
   useFrame(({ size }, delta) => {
     const half = pointer.viewport.value.set(Math.max(1, size.width * .5), Math.max(1, size.height * .5));
     const shortSide = 2 * Math.min(half.x, half.y);
-    pointer.radius = pointer.touch ? 24 : MathUtils.clamp(shortSide * .029, 17, 24);
-    pointer.reach = MathUtils.clamp(shortSide * .27, 96, 146);
+    pointer.radius = pointer.touch ? MathUtils.clamp(shortSide * .15, 48, 79) : MathUtils.clamp(shortSide * .096, 54, 106);
+    pointer.reach = MathUtils.clamp(shortSide * .32, 130, 240);
     pointer.position.copy(pointer.target).multiply(half);
     pointer.cooldown = Math.max(0, pointer.cooldown - delta);
   }, -2);

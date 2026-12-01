@@ -6,6 +6,7 @@ import { particlePointerShader, type ParticlePointer } from './particlePointer';
 import { createParticleAttraction } from './particleAttraction';
 import { particleSpreadForSize, scatterProjection, writeScatterPoint } from './scatterProjection';
 import { createParticleSpread } from './sceneMotion';
+import { createPointRasterUniforms, pointCoverageFragment, pointCoverageVertex, updatePointRasterUniforms } from './pointCoverage';
 
 // Adapted from three.js r169, webgl_buffergeometry_custom_attributes_particles.
 // A single point cloud shares the spark texture, with independent sizes and phases.
@@ -20,10 +21,11 @@ const vertex = `
   varying float shimmer;
   ${scatterProjection}
   ${particlePointerShader}
+  ${pointCoverageVertex}
   void main() {
     float phase = variation.x;
-    float wave = sin(time * 1.7 - position.y * .65 + .24 * sin(phase));
-    shimmer = .77 + .15 * sin(time * 2.2 + phase) + .4 * pow(.5 + .5 * wave, 6.);
+    float wave = sin(time * 1.15 - position.y * .48 + .38 * sin(phase));
+    shimmer = .88 + .09 * sin(time * 1.55 + phase) + .07 * wave;
     vec3 drift = vec3(sin(time*.48+phase), cos(time*.38+phase), sin(time*.31-phase));
     float spread = spreadForSize(phases, (variation.y - .9) / 2.4);
     float travel = clamp(spread, 0., 1.);
@@ -31,8 +33,9 @@ const vertex = `
     vec4 formed = modelViewMatrix * vec4(position, 1.);
     vec4 viewPos = particleFlight(formed, scatterViewPosition(scattered + drift*.55, 22.), spread, curve);
     gl_Position = projectionMatrix * viewPos;
-    gl_PointSize = clamp(mix(pixelScale.x,pixelScale.y,travel) * variation.y / max(1.,-viewPos.z), 3., 130.);
     moveAttractedParticle(gl_Position);
+    float diameter = clamp(pointPixelRatio * mix(pixelScale.x,pixelScale.y,travel) * variation.y / max(1.,-viewPos.z), 3., 130.);
+    setPointCoverage(gl_Position, diameter);
     lampColor = tint;
     shimmer *= mix(1.,1.4,travel) * variation.z;
   }`;
@@ -40,16 +43,19 @@ const fragment = `
   uniform sampler2D spark;
   varying vec3 lampColor;
   varying float shimmer;
+  ${pointCoverageFragment}
   void main() {
-    vec2 p = gl_PointCoord * 2. - 1.;
+    vec2 uv = pointCoord();
+    vec2 p = uv * 2. - 1.;
     float radius = length(p);
+    if (radius > 1.) discard;
     float envelope = 1. - smoothstep(.70,1.,radius);
-    vec4 texel = texture2D(spark, gl_PointCoord);
+    vec4 texel = texture2D(spark, uv);
     float rays = texel.r * texel.a;
     float core = exp(-155. * dot(p,p));
     float halo = .54 * exp(-4.3 * radius) * envelope;
     vec3 radiance = lampColor * (halo + .73*rays) + vec3(1.,.91,.72)*core;
-    vec3 light = radiance * shimmer;
+    vec3 light = radiance * shimmer * envelope;
     gl_FragColor = vec4(light, clamp(max(light.r, max(light.g, light.b)), 0., 1.));
   }`;
 
@@ -76,13 +82,14 @@ function makeLights(count: number) {
 
 export function GlowLights({ state, count, pointer }: { state: 'FORMED' | 'CHAOS'; count: number; pointer: ParticlePointer }) {
   const points = useRef<THREE.Points>(null);
-  const attraction = useMemo(() => createParticleAttraction(count, 7, 5.8), [count]);
+  const attraction = useMemo(() => createParticleAttraction(count, 8.1), [count]);
   const formed = useMemo(() => new THREE.Vector3(), []);
   const scattered = useMemo(() => new THREE.Vector3(), []);
   const spark = useTexture('/particles/spark1.png');
   const buffers = useMemo(()=>makeLights(count),[count]);
   const motion = useMemo(() => createParticleSpread([5.2, 4.5, 3.8, 3.25]), []);
   const uniforms = useMemo(() => ({
+    ...createPointRasterUniforms(),
     pointerViewport: pointer.viewport,
     spark: { value: spark },
     time: { value: 0 },
@@ -90,11 +97,11 @@ export function GlowLights({ state, count, pointer }: { state: 'FORMED' | 'CHAOS
     pixelScale: { value: new THREE.Vector2(1, 1) },
   }), [spark, motion, pointer]);
   const elapsed = useRef(0);
-  useFrame(({gl,camera,size},dt)=>{
+  useFrame(({camera,size},dt)=>{
     elapsed.current += Math.min(dt,.1);
     uniforms.time.value = elapsed.current;
     motion.update(state === 'CHAOS' ? 1 : 0, dt);
-    const formedScale = size.height * gl.getPixelRatio() * camera.projectionMatrix.elements[5] * .5;
+    const formedScale = size.height * camera.projectionMatrix.elements[5] * .5;
     const frameHeight = camera instanceof THREE.PerspectiveCamera && camera.view?.enabled ? camera.view.fullHeight : size.height;
     uniforms.pixelScale.value.set(formedScale, formedScale * size.height / Math.max(1, frameHeight));
     if (!points.current) return;
@@ -111,7 +118,7 @@ export function GlowLights({ state, count, pointer }: { state: 'FORMED' | 'CHAOS
       return projector.project(formed, scattered, 22, spread, .13 * Math.sin(phase));
     });
   });
-  return <points ref={points} frustumCulled={false} renderOrder={3}>
+  return <points ref={points} frustumCulled={false} renderOrder={3} onBeforeRender={renderer => updatePointRasterUniforms(renderer, uniforms)}>
     <bufferGeometry>
       <bufferAttribute attach="attributes-position" args={[buffers.formed,3]} />
       <bufferAttribute attach="attributes-scattered" args={[buffers.scattered,3]} />

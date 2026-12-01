@@ -24,8 +24,19 @@ export function createParticleProjector() {
   const half = new Vector2();
   const point = new Vector2();
   let projection = new Matrix4().elements;
+  const projectView = (x: number, y: number, depth: number) => {
+    if (depth <= 0.15) return false;
+    point.set((projection[0] * x / depth - projection[8]) * half.x,
+      (projection[5] * y / depth - projection[9]) * half.y);
+    return true;
+  };
+  const projectFormed = (position: Vector3) => {
+    position.applyMatrix4(modelView);
+    return projectView(position.x, position.y, -position.z);
+  };
   return {
     point,
+    projectFormed,
     prepare(object: Object3D, camera: Camera, viewport: Vector2) {
       camera.updateWorldMatrix(true, false);
       object.updateWorldMatrix(true, false);
@@ -34,22 +45,21 @@ export function createParticleProjector() {
       half.copy(viewport);
     },
     project(formed: Vector3, scattered: Vector3, radius: number, spread: number, curve: number) {
-      formed.applyMatrix4(modelView);
+      if (spread === 0) return projectFormed(formed);
       scattered.applyMatrix4(modelView);
       const matrix = modelView.elements;
       const centerDepth = -matrix[14];
       const scatterDepth = Math.max(centerDepth * .48, centerDepth - (scattered.z - matrix[14]) * .7);
       const scatterX = ((scattered.x - matrix[12]) * 1.65 / radius + projection[8]) * scatterDepth / projection[0];
       const scatterY = ((scattered.y - matrix[13]) * 1.65 / radius + projection[9]) * scatterDepth / projection[5];
+      if (spread === 1) return projectView(scatterX, scatterY, scatterDepth);
+      formed.applyMatrix4(modelView);
       const travel = MathUtils.clamp(spread, 0, 1);
       const bend = 4 * travel * (1 - travel) * curve;
       const depth = MathUtils.lerp(-formed.z, scatterDepth, spread);
-      if (depth <= 0.15) return false;
       const x = MathUtils.lerp(formed.x, scatterX, spread) - (scatterY - formed.y) * bend;
       const y = MathUtils.lerp(formed.y, scatterY, spread) + (scatterX - formed.x) * bend;
-      point.set((projection[0] * x / depth - projection[8]) * half.x,
-        (projection[5] * y / depth - projection[9]) * half.y);
-      return true;
+      return projectView(x, y, depth);
     },
   };
 }
