@@ -6,6 +6,7 @@ import type {HangingSpot, OrnamentKind} from './ornamentLayout';
 import type { ParticlePointer } from './particlePointer';
 import { attractionFalloff, createAttractionMotion, followAttraction, returnAttraction } from './attractionMotion';
 import { createSpring, springTo } from './sceneMotion';
+import { openingGrowth, type OpeningTime } from './openingMotion';
 
 const gold = '#eab859', ivory = '#fff0cf', cherry = '#b72239';
 type Paint = (u:number,v:number,triangle:number)=>string;
@@ -83,11 +84,12 @@ function bell(){
 }
 const models={candy,star,bell};
 
-export function HangingOrnaments({ kind, spots, scattered, pointer }: {
+export function HangingOrnaments({ kind, spots, scattered, pointer, openingTime }: {
   kind: OrnamentKind;
   spots: HangingSpot[];
   scattered: boolean;
   pointer: ParticlePointer;
+  openingTime: OpeningTime;
 }) {
   const mesh=useRef<T.InstancedMesh>(null);
   const geometry=useMemo(()=>mergeGeometries(models[kind]()),[kind]);
@@ -104,6 +106,8 @@ export function HangingOrnaments({ kind, spots, scattered, pointer }: {
   useFrame(({clock, camera},dt)=>{
     const instances = mesh.current;
     if (!instances) return;
+    instances.visible = openingGrowth(openingTime.value, .12) > 0;
+    if (!instances.visible) return;
     const target = scattered ? 1 : 0;
     const time = clock.elapsedTime;
     const attracting = pointer.active && pointer.cooldown === 0 && releaseId.current === pointer.releaseId;
@@ -159,13 +163,15 @@ export function HangingOrnaments({ kind, spots, scattered, pointer }: {
       }
       dummy.rotation.set(-.09 + mix*.3*Math.cos(time+phase),angle+.12*Math.sin(time*.65+phase)+mix*Math.sin(time*.8+phase),
         (kind==='candy'?-.22:0)+.095*Math.sin(time*1.3+phase)+mix*.35*Math.cos(time+phase));
-      dummy.scale.setScalar(scale);
+      const growth = openingGrowth(openingTime.value, .12 + (1 + Math.sin(phase)) * .115);
+      dummy.scale.setScalar(scale * growth);
       dummy.updateMatrix();
       instances.setMatrixAt(i,dummy.matrix);
     });
     instances.instanceMatrix.needsUpdate=true;
   });
-  return <instancedMesh ref={mesh} args={[geometry,undefined,spots.length]} frustumCulled={false}>
+  return <instancedMesh ref={mesh} args={[geometry,undefined,spots.length]} frustumCulled={false}
+    visible={openingGrowth(openingTime.value, .12) > 0}>
     <meshStandardMaterial vertexColors metalness={kind==='candy'?.08:.42} roughness={kind==='candy'?.26:.34}/>
   </instancedMesh>;
 }

@@ -5,10 +5,12 @@ import { createParticleAttraction } from './particleAttraction';
 import { particlePointerShader, type ParticlePointer } from './particlePointer';
 import { createPointRasterUniforms, pointCoverageFragment, pointCoverageVertex, updatePointRasterUniforms } from './pointCoverage';
 import { writeScatterPoint } from './scatterProjection';
+import type { OpeningTime } from './openingMotion';
 
 const vertex = `
   uniform float time;
   uniform float distant;
+  uniform float openingTime;
   attribute float seed;
   varying float strength;
   ${pointCoverageVertex}
@@ -22,7 +24,8 @@ const vertex = `
     float sizeAtDistance = mix(45., 190. + 195. * seed, distant) / max(8., depth);
     float pixels = sizeAtDistance * pointPixelRatio;
     float diameter = clamp(pixels, 2., 8.);
-    strength = (.40 + .18 * seed) * min(1., pow(pixels / diameter, 2.)) * smoothstep(4., 12., depth);
+    strength = (.40 + .18 * seed) * min(1., pow(pixels / diameter, 2.)) * smoothstep(4., 12., depth)
+      * smoothstep(5.0, 6.7, openingTime);
     gl_Position = projectionMatrix * view;
     moveAttractedParticle(gl_Position);
     setPointCoverage(gl_Position, diameter);
@@ -41,7 +44,11 @@ const fragment = `
   }
 `;
 
-export function SceneSpecks({ pointer, distant = false }: { pointer: ParticlePointer; distant?: boolean }) {
+export function SceneSpecks({ pointer, openingTime, distant = false }: {
+  pointer: ParticlePointer;
+  openingTime: OpeningTime;
+  distant?: boolean;
+}) {
   const count = distant ? 600 : 160;
   const points = useRef<Points>(null);
   const attraction = useMemo(() => createParticleAttraction(count, 8.3), [count]);
@@ -64,9 +71,10 @@ export function SceneSpecks({ pointer, distant = false }: { pointer: ParticlePoi
     ...createPointRasterUniforms(),
     pointerViewport: pointer.viewport,
     time: { value: 0 },
+    openingTime,
     distant: { value: Number(distant) },
     tint: { value: new Color(distant ? '#e9ebed' : '#eceff1') },
-  }), [pointer, distant]);
+  }), [pointer, distant, openingTime]);
 
   useFrame(({ clock, camera }, delta) => {
     const time = clock.elapsedTime;

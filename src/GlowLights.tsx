@@ -7,6 +7,7 @@ import { createParticleAttraction } from './particleAttraction';
 import { particleSpreadForSize, scatterProjection, writeScatterPoint } from './scatterProjection';
 import { createParticleSpread } from './sceneMotion';
 import { createPointRasterUniforms, pointCoverageFragment, pointCoverageVertex, updatePointRasterUniforms } from './pointCoverage';
+import { openingReveal, type OpeningTime } from './openingMotion';
 
 // Adapted from three.js r169, webgl_buffergeometry_custom_attributes_particles.
 // A single point cloud shares the spark texture, with independent sizes and phases.
@@ -22,6 +23,7 @@ const vertex = `
   ${scatterProjection}
   ${particlePointerShader}
   ${pointCoverageVertex}
+  ${openingReveal}
   void main() {
     float phase = variation.x;
     float wave = sin(time * 1.15 - position.y * .48 + .38 * sin(phase));
@@ -38,6 +40,7 @@ const vertex = `
     setPointCoverage(gl_Position, diameter);
     lampColor = tint;
     shimmer *= mix(1.,1.4,travel) * variation.z;
+    shimmer *= openingRevealAt((11. - position.y) / 22., .14 + .03 * phase);
   }`;
 const fragment = `
   uniform sampler2D spark;
@@ -48,7 +51,7 @@ const fragment = `
     vec2 uv = pointCoord();
     vec2 p = uv * 2. - 1.;
     float radius = length(p);
-    if (radius > 1.) discard;
+    if (radius > 1. || shimmer <= 0.) discard;
     float envelope = 1. - smoothstep(.70,1.,radius);
     vec4 texel = texture2D(spark, uv);
     float rays = texel.r * texel.a;
@@ -80,7 +83,12 @@ function makeLights(count: number) {
   return {formed,scattered,tint,variation};
 }
 
-export function GlowLights({ state, count, pointer }: { state: 'FORMED' | 'CHAOS'; count: number; pointer: ParticlePointer }) {
+export function GlowLights({ state, count, pointer, openingTime }: {
+  state: 'FORMED' | 'CHAOS';
+  count: number;
+  pointer: ParticlePointer;
+  openingTime: OpeningTime;
+}) {
   const points = useRef<THREE.Points>(null);
   const attraction = useMemo(() => createParticleAttraction(count, 8.1), [count]);
   const formed = useMemo(() => new THREE.Vector3(), []);
@@ -93,9 +101,10 @@ export function GlowLights({ state, count, pointer }: { state: 'FORMED' | 'CHAOS
     pointerViewport: pointer.viewport,
     spark: { value: spark },
     time: { value: 0 },
+    uOpeningTime: openingTime,
     phases: { value: motion.value },
     pixelScale: { value: new THREE.Vector2(1, 1) },
-  }), [spark, motion, pointer]);
+  }), [spark, motion, pointer, openingTime]);
   const elapsed = useRef(0);
   useFrame(({camera,size},dt)=>{
     elapsed.current += Math.min(dt,.1);

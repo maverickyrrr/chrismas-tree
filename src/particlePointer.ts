@@ -13,7 +13,7 @@ export const particlePointerShader = `
 
 export type ParticlePointer = ReturnType<typeof useParticlePointer>;
 
-export function useParticlePointer() {
+export function useParticlePointer(enabled = true) {
   const surface = useThree(state => state.events.connected ?? state.gl.domElement);
   const pointer = useMemo(() => ({
     active: false,
@@ -29,7 +29,7 @@ export function useParticlePointer() {
   }), []);
 
   useEffect(() => {
-    if (!(surface instanceof HTMLElement)) return;
+    if (!enabled || !(surface instanceof HTMLElement)) return;
     const fingers = new Set<number>();
     let multiTouch = false;
 
@@ -112,7 +112,7 @@ export function useParticlePointer() {
       window.removeEventListener('blur', reset);
       reset();
     };
-  }, [pointer, surface]);
+  }, [enabled, pointer, surface]);
 
   useFrame(({ size }, delta) => {
     const half = pointer.viewport.value.set(Math.max(1, size.width * .5), Math.max(1, size.height * .5));

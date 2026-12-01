@@ -3,6 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import { Float } from '@react-three/drei';
 import * as THREE from 'three';
 import { createSpring, springTo } from './sceneMotion';
+import { openingGrowth, type OpeningTime } from './openingMotion';
 
 const outerRadius = 1.3;
 const innerRadius = 0.62;
@@ -72,7 +73,11 @@ const shadeEmission: THREE.MeshStandardMaterial['onBeforeCompile'] = shader => {
   );
 };
 
-export function TopStar({ formed, height }: { formed: boolean; height: number }) {
+export function TopStar({ formed, height, openingTime }: {
+  formed: boolean;
+  height: number;
+  openingTime: OpeningTime;
+}) {
   const group = useRef<THREE.Group>(null);
   const motion = useRef(createSpring(1));
   const { geometry, uniforms } = useMemo(() => {
@@ -102,13 +107,14 @@ export function TopStar({ formed, height }: { formed: boolean; height: number })
 
   useFrame(({ clock }, delta) => {
     if (!group.current) return;
-    const scale = springTo(motion.current, formed ? 1 : 0, formed ? 2.45 : 3.4, delta);
+    const scale = openingGrowth(openingTime.value, 0, .91) *
+      springTo(motion.current, formed ? 1 : 0, formed ? 2.45 : 3.4, delta);
     group.current.rotation.y = Math.sin(clock.elapsedTime * .5) * .45;
     group.current.scale.setScalar(Math.max(.001, scale));
     group.current.visible = scale > .005;
   });
 
-  return <group ref={group} position={[0, height, 0]}>
+  return <group ref={group} position={[0, height, 0]} visible={formed && openingGrowth(openingTime.value) > 0}>
     <Float speed={2} rotationIntensity={0.2} floatIntensity={0.2}>
       <mesh geometry={geometry}>
         <meshStandardMaterial attach="material-0" color="#ffd58a" emissive="#ffbc61" emissiveIntensity={0.8}

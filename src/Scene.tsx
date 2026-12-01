@@ -8,6 +8,7 @@ import { createParticleAttraction } from './particleAttraction';
 import { particleSpreadForSize, scatterProjection, writeScatterPoint } from './scatterProjection';
 import { createParticleSpread, createSpring, springTo } from './sceneMotion';
 import { createPointRasterUniforms, pointCoverageFragment, pointCoverageVertex, updatePointRasterUniforms } from './pointCoverage';
+import { openingDuration, openingGrowth, openingReveal, openingRibbon, type OpeningTime } from './openingMotion';
 import { useLayoutEffect, useMemo, useRef, Suspense, type RefObject } from 'react';
 import { useThree, useFrame } from '@react-three/fiber';
 import {
@@ -52,10 +53,30 @@ const foliageVertex = `
   uniform float uTime; uniform vec4 uSpread; attribute vec3 aTargetPos; attribute float aRandom;
   uniform float uExtraOpacity;
   uniform int uReducedCount;
-  varying float vSpark; varying float vStrength;
+  varying float vSpark; varying float vStrength; varying float vOpeningGlow;
   ${scatterProjection}
   ${particlePointerShader}
   ${pointCoverageVertex}
+  ${openingReveal}
+  ${openingRibbon}
+
+  vec4 openingDustView(vec4 formed, float depth, out float opacity, out float glow) {
+    float seed = fract(position.z * .163 + aRandom * 3.73);
+    float arrive = openingArrival(depth) + mix(-.07, .06, seed);
+    float start = arrive - mix(.79, 1.23, seed);
+    float gather = openingEase(clamp((uOpeningTime - start) / (arrive - start), 0., 1.));
+    float awaken = smoothstep(start - .38, start + .16, uOpeningTime);
+    opacity = awaken * mix(.44, 1., gather);
+    glow = .23 * (1. - gather);
+    if (gather >= 1.) return formed;
+
+    vec3 breeze = vec3(sin(.9 * uOpeningTime + position.y), cos(.72 * uOpeningTime + position.z), 0.) * .65;
+    vec4 background = scatterViewPosition(position * vec3(.94, .83, 1.) + breeze, 25.);
+    background.xyz *= max(1., (-formed.z + 7. + 7. * seed) / -background.z);
+    background.xy = mix(background.xy, formed.xy * (background.z / formed.z), .18);
+    return particleFlight(formed, background, 1. - gather, .19 * sin(seed * 6.283185));
+  }
+
   void main() {
     vSpark = aRandom;
     vec3 noise = vec3(sin(uTime * 1.5 + position.x), cos(uTime + position.y), sin(uTime * 1.5 + position.z)) * 0.15;
@@ -63,22 +84,40 @@ const foliageVertex = `
     float spread = spreadForSize(uSpread, sqrt(pointSize));
     vec4 formed = modelViewMatrix * vec4(aTargetPos + noise, 1.0);
     float curve = (fract(aRandom * 17.73) - .5) * .2;
-    vec4 mvPosition = particleFlight(formed, scatterViewPosition(position, 25.0), spread, curve);
+    bool opening = uOpeningTime < openingDone;
+    bool ribbon = gl_VertexID % 7 == 0;
+    float reveal = 1.;
+    vOpeningGlow = 0.;
+    vec4 mvPosition;
+    if (opening && !ribbon) {
+      mvPosition = openingDustView(formed, (11. - aTargetPos.y) / 22., reveal, vOpeningGlow);
+    } else {
+      mvPosition = particleFlight(formed, scatterViewPosition(position, 25.0), spread, curve);
+    }
     gl_Position = projectionMatrix * mvPosition;
     moveAttractedParticle(gl_Position);
     float pixels = pointPixelRatio * (38.0 + 160.0 * pointSize) / max(1., -mvPosition.z);
+    if (opening && ribbon) {
+      float side = gl_VertexID % 14 == 0 ? -1. : 1.;
+      gl_Position = openingRibbonPosition(aTargetPos, noise, gl_Position, fract(aRandom * 87.93),
+        side, reveal, vOpeningGlow);
+      float size = fract(aRandom * 143.17);
+      pixels = mix(pixels, pointPixelRatio * (2.1 + 8. * pow(size, 6.)), vOpeningGlow);
+    }
     float diameter = max(2., pixels);
-    vStrength = min(1., pow(pixels / diameter, 2.)) * (gl_VertexID < uReducedCount ? 1. : uExtraOpacity);
+    vStrength = reveal * min(1., pow(pixels / diameter, 2.)) * (gl_VertexID < uReducedCount ? 1. : uExtraOpacity);
     setPointCoverage(gl_Position, diameter);
   }
 `;
 const foliageFragment = `
-  uniform vec3 uColor; varying float vSpark; varying float vStrength;
+  uniform vec3 uColor; varying float vSpark; varying float vStrength; varying float vOpeningGlow;
   ${pointCoverageFragment}
   void main() {
-    float r = distance(pointCoord(), vec2(0.5)); if (r > 0.54) discard;
+    float r = distance(pointCoord(), vec2(0.5)); if (r > 0.54 || vStrength <= 0.) discard;
     vec3 finalColor = mix(vec3(0.045,0.19,0.13), uColor, pow(vSpark,3.5)) * (0.65 + 0.6*vSpark);
-    gl_FragColor = vec4(finalColor, (1.0 - smoothstep(0.12,0.54,r)) * vStrength * .88);
+    vec3 light = mix(vec3(.86,.38,.075), vec3(1.4,1.12,.62), exp(-34. * r * r));
+    float soft = 1.0 - smoothstep(.12,.54,r);
+    gl_FragColor = vec4(mix(finalColor, light, vOpeningGlow), soft * vStrength * .88);
   }
 `;
 
@@ -95,10 +134,11 @@ const getTreePosition = () => {
 // --- Component: Foliage ---
 const reducedFoliageCount = Math.floor(CONFIG.counts.foliage * .65);
 
-const Foliage = ({ state, pointer, extraOpacity }: {
+const Foliage = ({ state, pointer, extraOpacity, openingTime }: {
   state: 'CHAOS' | 'FORMED';
   pointer: ParticlePointer;
   extraOpacity: { value: number };
+  openingTime: OpeningTime;
 }) => {
   const points = useRef<THREE.Points>(null);
   const attraction = useMemo(() => createParticleAttraction(CONFIG.counts.foliage, 9.1), []);
@@ -109,11 +149,12 @@ const Foliage = ({ state, pointer, extraOpacity }: {
     ...createPointRasterUniforms(),
     pointerViewport: pointer.viewport,
     uTime: { value: 0 },
+    uOpeningTime: openingTime,
     uColor: { value: new THREE.Color(CONFIG.colors.emerald) },
     uSpread: { value: motion.value },
     uExtraOpacity: extraOpacity,
     uReducedCount: { value: reducedFoliageCount },
-  }), [motion, pointer, extraOpacity]);
+  }), [motion, pointer, extraOpacity, openingTime]);
   const { positions, targetPositions, randoms } = useMemo(() => {
     const count = CONFIG.counts.foliage;
     const positions = new Float32Array(count * 3); const targetPositions = new Float32Array(count * 3); const randoms = new Float32Array(count);
@@ -122,7 +163,10 @@ const Foliage = ({ state, pointer, extraOpacity }: {
       let [tx, ty, tz] = getTreePosition();
       const ribbon = i % 7 === 0;
       if (ribbon) {
-        const t = (ty + 11)/22;
+        // Spread every prefix across the spiral so adaptive draw limits keep its full height.
+        const pair = Math.floor(i / 14);
+        const t = (pair * .61803398875 + Math.random() * 14 / count) % 1;
+        ty = t * 22 - 11;
         const angle = t*33 + Math.random()*.13;
         const radius = (1-t)*9*(1+Math.random()*.04);
         tx = Math.cos(angle)*radius; tz = Math.sin(angle)*radius;
@@ -165,7 +209,7 @@ const Foliage = ({ state, pointer, extraOpacity }: {
 };
 
 // --- Component: Photo Ornaments (Double-Sided Polaroid) ---
-const PhotoOrnaments = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
+const PhotoOrnaments = ({ state, openingTime }: { state: 'CHAOS' | 'FORMED'; openingTime: OpeningTime }) => {
   const textures = useTexture(CONFIG.photos.body);
   const count = hangingLayout.photo.length;
   const groupRef = useRef<THREE.Group>(null);
@@ -215,6 +259,10 @@ const PhotoOrnaments = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
 
     groupRef.current.children.forEach((group, i) => {
       const photo = data[i];
+      const growth = openingGrowth(openingTime.value, .14 + (i % 7) * .037, .83);
+      group.visible = growth > 0;
+      if (!group.visible) return;
+      group.scale.setScalar(photo.scale * growth);
       const spread = springTo(photo.motion, target, 2.7 / photo.scale, delta);
       const travel = MathUtils.clamp(spread, 0, 1);
       group.position.lerpVectors(photo.targetPos, photo.chaosPos, spread);
@@ -238,7 +286,7 @@ const PhotoOrnaments = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
   return (
     <group ref={groupRef}>
       {data.map((obj, i) => (
-        <group key={i} scale={obj.scale} quaternion={obj.formedRotation}>
+        <group key={i} visible={openingTime.value >= openingDuration} scale={obj.scale} quaternion={obj.formedRotation}>
           {/* 正面 */}
           <group position={[0, 0, 0.015]}>
             <mesh geometry={photoGeometry}>
@@ -274,15 +322,18 @@ const PhotoOrnaments = ({ state }: { state: 'CHAOS' | 'FORMED' }) => {
 };
 
 // --- Main Scene Experience ---
-export const Experience = ({ sceneState, rotationSpeed, formedFrame }: {
+export const Experience = ({ sceneState, rotationSpeed, formedFrame, opening, onOpeningEnd }: {
   sceneState: 'CHAOS' | 'FORMED';
   rotationSpeed: number;
   formedFrame: RefObject<HTMLDivElement>;
+  opening: boolean;
+  onOpeningEnd: () => void;
 }) => {
   const controlsRef = useRef<any>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera>(null);
   const framingDistance = useRef(40);
-  const pointer = useParticlePointer();
+  const pointer = useParticlePointer(!opening);
+  const openingTime = useRef<OpeningTime>({ value: opening ? 0 : openingDuration }).current;
   const extraOpacity = useMemo(() => ({ value: 1 }), []);
   const [width, height] = useThree(s => [s.size.width, s.size.height]);
 
@@ -298,6 +349,12 @@ export const Experience = ({ sceneState, rotationSpeed, formedFrame }: {
     camera.setViewOffset(frame.offsetWidth, frame.offsetHeight, -frame.offsetLeft, -frame.offsetTop, width, height);
   }, [formedFrame, width, height]);
 
+  useFrame((_, delta) => {
+    if (openingTime.value >= openingDuration) return;
+    openingTime.value = opening ? Math.min(openingDuration, openingTime.value + Math.min(delta, .1)) : openingDuration;
+    if (opening && openingTime.value === openingDuration) onOpeningEnd();
+  }, -3);
+
   useFrame((_,delta) => {
     if (rotationSpeed && controlsRef.current) {
       controlsRef.current.setAzimuthalAngle(controlsRef.current.getAzimuthalAngle() + rotationSpeed * Math.min(delta, 0.05) * 30);
@@ -308,13 +365,13 @@ export const Experience = ({ sceneState, rotationSpeed, formedFrame }: {
   return (
     <>
       <PerspectiveCamera ref={cameraRef} makeDefault manual position={[0, 2, 40]} fov={44} />
-      <OrbitControls ref={controlsRef} enablePan={false} enableZoom={true} minDistance={21}
+      <OrbitControls ref={controlsRef} enabled={!opening} enablePan={false} enableZoom={true} minDistance={21}
         maxDistance={Math.max(82, 42 * height / Math.max(1, width))}
         touches={{ ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE }}
-        autoRotate={rotationSpeed === 0 && sceneState === 'FORMED'} autoRotateSpeed={0.3} maxPolarAngle={Math.PI / 1.7} />
+        autoRotate={!opening && rotationSpeed === 0 && sceneState === 'FORMED'} autoRotateSpeed={0.3} maxPolarAngle={Math.PI / 1.7} />
 
       
-      <SceneSpecks pointer={pointer} distant />
+      <SceneSpecks pointer={pointer} openingTime={openingTime} distant />
       <directionalLight position={[3,9,7]} intensity={2.1} color="#ffdeb3" />
 
       <ambientLight intensity={1.3} color="#fff1d2" />
@@ -323,19 +380,22 @@ export const Experience = ({ sceneState, rotationSpeed, formedFrame }: {
       <pointLight position={[0, -20, 10]} intensity={30} color="#ffffff" />
 
       <group position={[0, -1, 0]}>
-        <Foliage state={sceneState} pointer={pointer} extraOpacity={extraOpacity} />
+        <Foliage state={sceneState} pointer={pointer} extraOpacity={extraOpacity} openingTime={openingTime} />
         <Suspense fallback={null}>
-           <PhotoOrnaments state={sceneState} />
-           {(['candy','star','bell'] as const).map(kind => (
-             <HangingOrnaments key={kind} kind={kind} spots={hangingLayout[kind]} scattered={sceneState === 'CHAOS'} pointer={pointer} />
-           ))}
-           <GlowLights state={sceneState} count={CONFIG.counts.lights} pointer={pointer} />
-           <TopStar formed={sceneState === 'FORMED'} height={CONFIG.tree.height / 2 + 1.8} />
+          <PhotoOrnaments state={sceneState} openingTime={openingTime} />
         </Suspense>
-        <SceneSpecks pointer={pointer} />
+        <Suspense fallback={null}>
+          <GlowLights state={sceneState} count={CONFIG.counts.lights} pointer={pointer} openingTime={openingTime} />
+        </Suspense>
+        {(['candy','star','bell'] as const).map(kind => (
+          <HangingOrnaments key={kind} kind={kind} spots={hangingLayout[kind]} scattered={sceneState === 'CHAOS'}
+            pointer={pointer} openingTime={openingTime} />
+        ))}
+        <TopStar formed={sceneState === 'FORMED'} height={CONFIG.tree.height / 2 + 1.8} openingTime={openingTime} />
+        <SceneSpecks pointer={pointer} openingTime={openingTime} />
       </group>
 
-      <AdaptiveQuality extraOpacity={extraOpacity} />
+      {!opening && <AdaptiveQuality extraOpacity={extraOpacity} />}
       {!mobile && <EffectComposer multisampling={0}>
         <Bloom luminanceThreshold={0.8} luminanceSmoothing={0.22} intensity={0.5} radius={0.5} mipmapBlur />
         <Vignette eskil={false} offset={0.1} darkness={0.2} />
