@@ -45,6 +45,10 @@ export default function TreeApp() {
     setMailView(null);
     setCelebration(performance.now());
   }
+  function openWriterFromWall() {
+    setShape('FORMED');
+    setMailView('write');
+  }
   useEffect(() => {
     if (celebration === null) return;
     const timer = window.setTimeout(() => {
@@ -108,6 +112,7 @@ export default function TreeApp() {
       <SceneBoundary onFailure={sceneFailure}><Canvas dpr={[1,1.5]} gl={{alpha:true,antialias:true,powerPreference:'high-performance'}}>
         <Experience sceneState={shape} rotationSpeed={speed} formedFrame={formedFrame}
           opening={opening} onOpeningEnd={finishOpening} celebration={celebration}
+          centerTree={celebration !== null || mailView === 'write'}
           treeStar={treeStar} cards={treeCards} onRead={(card, origin) => {
             if (!opening && celebration === null && !mailView) { setMailOrigin(origin); readCard(card); }
           }} modalOpen={mailView !== null} />
@@ -128,7 +133,7 @@ export default function TreeApp() {
       <div className="status" role="status">{status}</div>{link && <input readOnly aria-label="分享链接" value={link} onFocus={e=>e.target.select()} />}
     </section>
     {camera && <Gesture onShape={gestureShape} onMove={setSpeed} onStatus={setStatus} onError={failed}/>}
-    <PostOffice view={mailView} selected={selected} origin={mailOrigin} onClose={closeMail} onWrite={openWriter}
+    <PostOffice view={mailView} selected={selected} origin={mailOrigin} onClose={closeMail} onWrite={openWriterFromWall}
       onWall={openWall} onRead={readCard} feed={feed} />
   </main>
 }

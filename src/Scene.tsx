@@ -9,10 +9,10 @@ import { SceneSpecks } from './SceneSpecks';
 import { particlePointerShader, useParticlePointer, type ParticlePointer } from './particlePointer';
 import { createParticleAttraction } from './particleAttraction';
 import { particleSpreadForSize, scatterProjection, writeScatterPoint } from './scatterProjection';
-import { createParticleSpread } from './sceneMotion';
+import { createParticleSpread, createSpring, springTo } from './sceneMotion';
 import { createPointRasterUniforms, pointCoverageFragment, pointCoverageVertex, updatePointRasterUniforms } from './pointCoverage';
 import { openingDuration, openingReveal, openingRibbon, type OpeningTime } from './openingMotion';
-import { useLayoutEffect, useMemo, useRef, Suspense, type MutableRefObject, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, Suspense, type ElementRef, type MutableRefObject, type RefObject } from 'react';
 import { useThree, useFrame } from '@react-three/fiber';
 import { OrbitControls, PerspectiveCamera } from '@react-three/drei';
 import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing';
@@ -133,12 +133,13 @@ const getTreePosition = () => {
 // --- Component: Foliage ---
 const reducedFoliageCount = Math.floor(CONFIG.counts.foliage * .65);
 
-const Foliage = ({ state, pointer, extraOpacity, openingTime, mailTime }: {
+const Foliage = ({ state, pointer, extraOpacity, openingTime, mailTime, scatterFramingDistance }: {
   state: 'CHAOS' | 'FORMED';
   pointer: ParticlePointer;
   extraOpacity: { value: number };
   openingTime: OpeningTime;
   mailTime: { value: number };
+  scatterFramingDistance: { value: number };
 }) => {
   const points = useRef<THREE.Points>(null);
   const attraction = useMemo(() => createParticleAttraction(CONFIG.counts.foliage, 9.1), []);
@@ -151,11 +152,12 @@ const Foliage = ({ state, pointer, extraOpacity, openingTime, mailTime }: {
     uTime: { value: 0 },
     uOpeningTime: openingTime,
     uMailTime: mailTime,
+    scatterFramingDistance,
     uColor: { value: new THREE.Color(CONFIG.colors.emerald) },
     uSpread: { value: motion.value },
     uExtraOpacity: extraOpacity,
     uReducedCount: { value: reducedFoliageCount },
-  }), [motion, pointer, extraOpacity, openingTime, mailTime]);
+  }), [motion, pointer, extraOpacity, openingTime, mailTime, scatterFramingDistance]);
   const { positions, targetPositions, randoms } = useMemo(() => {
     const count = CONFIG.counts.foliage;
     const positions = new Float32Array(count * 3); const targetPositions = new Float32Array(count * 3); const randoms = new Float32Array(count);
@@ -192,7 +194,7 @@ const Foliage = ({ state, pointer, extraOpacity, openingTime, mailTime }: {
       formed.x += Math.sin(time * 1.5 + scattered.x) * .15;
       formed.y += Math.cos(time + scattered.y) * .15;
       formed.z += Math.sin(time * 1.5 + scattered.z) * .15;
-      return projector.project(formed, scattered, 25, spread, (angle - Math.floor(angle) - .5) * .2);
+      return projector.project(formed, scattered, 25, scatterFramingDistance.value, spread, (angle - Math.floor(angle) - .5) * .2);
     });
   });
   return (
@@ -210,21 +212,26 @@ const Foliage = ({ state, pointer, extraOpacity, openingTime, mailTime }: {
 };
 
 // --- Main Scene Experience ---
-export const Experience = ({ sceneState, rotationSpeed, formedFrame, opening, onOpeningEnd, celebration, cards, onRead, modalOpen, treeStar }: {
+export const Experience = ({ sceneState, rotationSpeed, formedFrame, opening, onOpeningEnd, celebration, centerTree, cards, onRead, modalOpen, treeStar }: {
   sceneState: 'CHAOS' | 'FORMED';
   rotationSpeed: number;
   formedFrame: RefObject<HTMLDivElement>;
   opening: boolean;
   onOpeningEnd: () => void;
   celebration: number | null;
+  centerTree: boolean;
   cards: Postcard[];
   onRead: (card: Postcard, origin: {x:number; y:number}) => void;
   treeStar: MutableRefObject<{x:number; y:number}>;
   modalOpen: boolean;
 }) => {
-  const controlsRef = useRef<any>(null);
+  const controlsRef = useRef<ElementRef<typeof OrbitControls>>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera>(null);
-  const framingDistance = useRef(40);
+  const framing = useRef({ distance: 40, offsetX: 0, centering: 0 }).current;
+  const scatterFramingDistance = useMemo(() => ({ value: 40 }), []);
+  const wheelZoom = useMemo(() => ({
+    motion: createSpring(), target: null as number | null, offset: new THREE.Vector3(),
+  }), []);
   const interactive = !opening && !modalOpen && celebration === null;
   const pointer = useParticlePointer(interactive);
   const mailTime = useMemo(() => ({ value: -1 }), []);
@@ -232,25 +239,88 @@ export const Experience = ({ sceneState, rotationSpeed, formedFrame, opening, on
   const openingTime = useRef<OpeningTime>({ value: opening ? 0 : openingDuration }).current;
   const extraOpacity = useMemo(() => ({ value: 1 }), []);
   const [width, height] = useThree(s => [s.size.width, s.size.height]);
+  const surface = useThree(s => s.events.connected ?? s.gl.domElement);
+
+  useEffect(() => {
+    if (!interactive || !(surface instanceof HTMLElement)) return;
+    const zoom = (event: WheelEvent) => {
+      const controls = controlsRef.current;
+      if (!controls?.enabled || !event.deltaY) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? surface.clientHeight : 1;
+      const step = MathUtils.clamp(event.deltaY * unit * .0007, -.32, .32);
+      if (wheelZoom.target === null) {
+        wheelZoom.motion.position = controls.getDistance();
+        wheelZoom.motion.velocity = 0;
+      }
+      wheelZoom.target = MathUtils.clamp((wheelZoom.target ?? wheelZoom.motion.position) * Math.exp(step),
+        controls.minDistance, controls.maxDistance);
+    };
+    const cancelOnDolly = (event: PointerEvent) => {
+      if (event.pointerType === 'touch' || event.button === 1) wheelZoom.target = null;
+    };
+    // Capture wheel input before OrbitControls can apply its immediate dolly.
+    surface.addEventListener('wheel', zoom, { capture: true, passive: false });
+    surface.addEventListener('pointerdown', cancelOnDolly);
+    return () => {
+      surface.removeEventListener('wheel', zoom, true);
+      surface.removeEventListener('pointerdown', cancelOnDolly);
+      wheelZoom.target = null;
+    };
+  }, [interactive, surface, wheelZoom]);
 
   useLayoutEffect(() => {
     const frame = formedFrame.current;
     const camera = cameraRef.current;
     if (!frame || !camera || !width || !height || !frame.offsetWidth || !frame.offsetHeight) return;
 
-    // Keep the tree's destination fixed inside the full canvas in both states.
+    // Use the same framing size when sliding between the home and writing positions.
     const distance = Math.max(40, 28 * frame.offsetHeight / frame.offsetWidth);
-    camera.position.multiplyScalar(distance / framingDistance.current);
-    framingDistance.current = distance;
-    camera.setViewOffset(frame.offsetWidth, frame.offsetHeight, -frame.offsetLeft, -frame.offsetTop, width, height);
-  }, [formedFrame, width, height]);
+    const ratio = distance / framing.distance;
+    camera.position.multiplyScalar(ratio);
+    if (wheelZoom.target !== null) {
+      wheelZoom.target *= ratio;
+      wheelZoom.motion.position *= ratio;
+      wheelZoom.motion.velocity *= ratio;
+    }
+    framing.distance = distance;
+    scatterFramingDistance.value = distance;
+    framing.offsetX = -frame.offsetLeft;
+    const offsetX = MathUtils.lerp(framing.offsetX, (frame.offsetWidth - width) / 2, framing.centering);
+    camera.setViewOffset(frame.offsetWidth, frame.offsetHeight, offsetX, -frame.offsetTop, width, height);
+  }, [formedFrame, framing, width, height, scatterFramingDistance, wheelZoom]);
 
   useFrame((_, delta) => {
     mailTime.value = celebration === null ? -1 : (performance.now() - celebration) / 1000;
     const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    if (interactive && camera && controls && wheelZoom.target !== null) {
+      const target = MathUtils.clamp(wheelZoom.target, controls.minDistance, controls.maxDistance);
+      const next = springTo(wheelZoom.motion, target, 14, Math.min(delta, .08));
+      const distance = MathUtils.clamp(next, controls.minDistance, controls.maxDistance);
+      if (distance !== next) {
+        wheelZoom.motion.position = distance;
+        wheelZoom.motion.velocity = 0;
+      }
+      if (distance === target && wheelZoom.motion.velocity === 0) wheelZoom.target = null;
+      wheelZoom.offset.subVectors(camera.position, controls.target).setLength(distance);
+      camera.position.copy(controls.target).add(wheelZoom.offset);
+    }
+    if (camera?.view?.enabled) {
+      const target = centerTree ? 1 : 0;
+      framing.centering = Math.abs(framing.centering - target) < .002
+        ? target : MathUtils.damp(framing.centering, target, 5, delta);
+      const offsetX = MathUtils.lerp(framing.offsetX, (camera.view.fullWidth - width) / 2, framing.centering);
+      if (camera.view.offsetX !== offsetX) {
+        camera.view.offsetX = offsetX;
+        camera.updateProjectionMatrix();
+      }
+    }
     if (camera && celebration !== null) {
       const blend = 1 - Math.exp(-3 * delta);
-      camera.position.setLength(MathUtils.lerp(camera.position.length(),framingDistance.current * 1.07,blend));
+      camera.position.setLength(MathUtils.lerp(camera.position.length(),framing.distance * 1.07,blend));
       camera.position.y = MathUtils.lerp(camera.position.y, 2, blend);
       controlsRef.current?.update();
       camera.updateMatrixWorld();
@@ -288,14 +358,16 @@ export const Experience = ({ sceneState, rotationSpeed, formedFrame, opening, on
       <pointLight position={[0, -20, 10]} intensity={30} color="#ffffff" />
 
       <group position={[0, -1, 0]}>
-        <Foliage state={sceneState} pointer={pointer} extraOpacity={extraOpacity} openingTime={openingTime} mailTime={mailTime} />
+        <Foliage state={sceneState} pointer={pointer} extraOpacity={extraOpacity} openingTime={openingTime} mailTime={mailTime}
+          scatterFramingDistance={scatterFramingDistance} />
         {celebration !== null && <MailCelebration time={mailTime} small={mobile} />}
         <Suspense fallback={null}>
           {cards.map((card, slot) => <PostcardOrnament key={card.id} card={card} slot={slot}
             scattered={sceneState === 'CHAOS'} openingTime={openingTime} pointer={pointer} onRead={onRead} />)}
         </Suspense>
         <Suspense fallback={null}>
-          <GlowLights state={sceneState} count={CONFIG.counts.lights} pointer={pointer} openingTime={openingTime} />
+          <GlowLights state={sceneState} count={CONFIG.counts.lights} pointer={pointer} openingTime={openingTime}
+            scatterFramingDistance={scatterFramingDistance} />
         </Suspense>
         {(['candy','star','bell'] as const).map(kind => (
           <HangingOrnaments key={kind} kind={kind} spots={hangingLayout[kind]} scattered={sceneState === 'CHAOS'}

@@ -44,14 +44,17 @@ export function createParticleProjector() {
       projection = camera.projectionMatrix.elements;
       half.copy(viewport);
     },
-    project(formed: Vector3, scattered: Vector3, radius: number, spread: number, curve: number) {
+    project(formed: Vector3, scattered: Vector3, radius: number, framingDistance: number, spread: number, curve: number) {
       if (spread === 0) return projectFormed(formed);
       scattered.applyMatrix4(modelView);
       const matrix = modelView.elements;
       const centerDepth = -matrix[14];
-      const scatterDepth = Math.max(centerDepth * .48, centerDepth - (scattered.z - matrix[14]) * .7);
-      const scatterX = ((scattered.x - matrix[12]) * 1.65 / radius + projection[8]) * scatterDepth / projection[0];
-      const scatterY = ((scattered.y - matrix[13]) * 1.65 / radius + projection[9]) * scatterDepth / projection[5];
+      const depthOffset = (scattered.z - matrix[14]) * .7;
+      const scatterDepth = Math.max(centerDepth * .48, centerDepth - depthOffset);
+      const referenceDepth = Math.max(framingDistance * .48, framingDistance - depthOffset);
+      const scale = 1.65 * referenceDepth / radius;
+      const scatterX = ((scattered.x - matrix[12]) * scale + projection[8] * scatterDepth) / projection[0];
+      const scatterY = ((scattered.y - matrix[13]) * scale + projection[9] * scatterDepth) / projection[5];
       if (spread === 1) return projectView(scatterX, scatterY, scatterDepth);
       formed.applyMatrix4(modelView);
       const travel = MathUtils.clamp(spread, 0, 1);
@@ -64,17 +67,19 @@ export function createParticleProjector() {
   };
 }
 
-// An isotropic cloud in camera space, wide enough to extend beyond all four corners.
+// Size the cloud to fill the canvas at the resting camera distance, then let perspective handle zoom.
 export const scatterProjection = `
+  uniform float scatterFramingDistance;
+
   vec4 scatterViewPosition(vec3 position, float radius) {
     vec3 offset = mat3(modelViewMatrix) * position;
-    vec2 screen = offset.xy * (1.65 / radius);
-
     float centerDepth = -modelViewMatrix[3].z;
-    float depth = max(centerDepth * .48, centerDepth - offset.z * .7);
-    screen += projectionMatrix[2].xy;
+    float depthOffset = offset.z * .7;
+    float depth = max(centerDepth * .48, centerDepth - depthOffset);
+    float referenceDepth = max(scatterFramingDistance * .48, scatterFramingDistance - depthOffset);
+    vec2 screen = offset.xy * (1.65 * referenceDepth / radius) + projectionMatrix[2].xy * depth;
     vec2 projectionScale = vec2(projectionMatrix[0][0], projectionMatrix[1][1]);
-    return vec4(screen * depth / projectionScale, -depth, 1.);
+    return vec4(screen / projectionScale, -depth, 1.);
   }
 
   float spreadForSize(vec4 phases, float size) {

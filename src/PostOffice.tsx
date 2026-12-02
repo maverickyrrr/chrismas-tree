@@ -111,7 +111,7 @@ export function PostOffice({ view, selected, feed, onClose, onWrite, onWall, onR
       <button type="button" className="mail-close" onClick={() => exitTo(onClose)} disabled={sending} aria-label="关闭并返回圣诞树">×</button></div>
     <div className="mail-page" key={view}>
     <div className="mail-heading"><h2 id="mail-title" ref={title} tabIndex={-1}>{heading}</h2>
-      {view === 'wall' ? <button className="mail-link" onClick={() => exitTo(onWrite)}>写留言</button> :
+      {view === 'wall' ? <button className="mail-link" disabled={closing} onClick={onWrite}>写留言</button> :
         <button className="mail-link" disabled={sending} onClick={onWall}>查看留言墙</button>}
     </div>
     {view === 'write' && <form onSubmit={send}>
@@ -152,7 +152,7 @@ export function PostOffice({ view, selected, feed, onClose, onWrite, onWall, onR
       {feed.error && <div className="wall-status" role="status">{feed.error} <button className="mail-link" onClick={feed.refresh}>重试</button></div>}
       {feed.loading && !feed.cards.length && <p className="wall-status" role="status">正在收取明信片…</p>}
       {!feed.loading && !feed.error && !feed.cards.length && <div className="wall-empty">
-        <Picture scene={landscapes.alpine} /><p>树下还没有来信。</p><button className="mail-link" onClick={() => exitTo(onWrite)}>寄出第一张明信片</button></div>}
+        <Picture scene={landscapes.alpine} /><p>树下还没有来信。</p><button className="mail-link" disabled={closing} onClick={onWrite}>寄出第一张明信片</button></div>}
       <div className="wall-grid">{feed.cards.map(card => <button key={card.id} className="wall-card" onClick={() => onRead(card)}>
         <img src={postcardPicture(card).image} loading="lazy" alt={postcardPicture(card).title} />
         <span className="wall-message">{card.message}</span><span className="wall-credit">{card.author || '匿名'} · {dateLabel(card.createdAt)}</span>

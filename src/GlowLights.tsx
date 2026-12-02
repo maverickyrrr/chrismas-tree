@@ -86,11 +86,12 @@ function makeLights(count: number) {
   return {formed,scattered,tint,variation};
 }
 
-export function GlowLights({ state, count, pointer, openingTime }: {
+export function GlowLights({ state, count, pointer, openingTime, scatterFramingDistance }: {
   state: 'FORMED' | 'CHAOS';
   count: number;
   pointer: ParticlePointer;
   openingTime: OpeningTime;
+  scatterFramingDistance: { value: number };
 }) {
   const points = useRef<THREE.Points>(null);
   const attraction = useMemo(() => createParticleAttraction(count, 8.1), [count]);
@@ -107,7 +108,8 @@ export function GlowLights({ state, count, pointer, openingTime }: {
     uOpeningTime: openingTime,
     phases: { value: motion.value },
     pixelScale: { value: new THREE.Vector2(1, 1) },
-  }), [spark, motion, pointer, openingTime]);
+    scatterFramingDistance,
+  }), [spark, motion, pointer, openingTime, scatterFramingDistance]);
   const elapsed = useRef(0);
   useFrame(({camera,size},dt)=>{
     elapsed.current += Math.min(dt,.1);
@@ -127,7 +129,7 @@ export function GlowLights({ state, count, pointer, openingTime }: {
       scattered.x += Math.sin(time * .48 + phase) * .55;
       scattered.y += Math.cos(time * .38 + phase) * .55;
       scattered.z += Math.sin(time * .31 - phase) * .55;
-      return projector.project(formed, scattered, 22, spread, .13 * Math.sin(phase));
+      return projector.project(formed, scattered, 22, scatterFramingDistance.value, spread, .13 * Math.sin(phase));
     });
   });
   return <points ref={points} frustumCulled={false} renderOrder={3} onBeforeRender={renderer => updatePointRasterUniforms(renderer, uniforms)}>
