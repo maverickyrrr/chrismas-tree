@@ -59,7 +59,10 @@ const fragment = `
     float halo = .54 * exp(-4.3 * radius) * envelope;
     vec3 radiance = lampColor * (halo + .73*rays) + vec3(1.,.91,.72)*core;
     vec3 light = radiance * shimmer * envelope;
-    gl_FragColor = vec4(light, clamp(max(light.r, max(light.g, light.b)), 0., 1.));
+    float peak = max(light.r, max(light.g, light.b));
+    // Soften the brightest cores with one gain for all three color channels.
+    float gain = 1. / (1. + .18 * peak);
+    gl_FragColor = vec4(light * gain, min(peak * gain, 1.));
   }`;
 
 function makeLights(count: number) {

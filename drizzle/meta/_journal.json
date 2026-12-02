@@ -1,0 +1,20 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1796167938044,
+      "tag": "0000_create_postcards",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796168758316,
+      "tag": "0001_postcard_photos",
+      "breakpoints": true
+    }
+  ]
+}

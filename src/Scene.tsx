@@ -1,3 +1,6 @@
+import { MailCelebration } from './MailCelebration';
+import { PostcardOrnament } from './PostcardOrnaments';
+import type { Postcard } from '../shared/postcards';
 import { HangingOrnaments } from './HangingOrnaments';
 import { makeHangingLayout } from './ornamentLayout';
 import { GlowLights } from './GlowLights';
@@ -6,23 +9,17 @@ import { SceneSpecks } from './SceneSpecks';
 import { particlePointerShader, useParticlePointer, type ParticlePointer } from './particlePointer';
 import { createParticleAttraction } from './particleAttraction';
 import { particleSpreadForSize, scatterProjection, writeScatterPoint } from './scatterProjection';
-import { createParticleSpread, createSpring, springTo } from './sceneMotion';
+import { createParticleSpread } from './sceneMotion';
 import { createPointRasterUniforms, pointCoverageFragment, pointCoverageVertex, updatePointRasterUniforms } from './pointCoverage';
-import { openingDuration, openingGrowth, openingReveal, openingRibbon, type OpeningTime } from './openingMotion';
-import { useLayoutEffect, useMemo, useRef, Suspense, type RefObject } from 'react';
+import { openingDuration, openingReveal, openingRibbon, type OpeningTime } from './openingMotion';
+import { useLayoutEffect, useMemo, useRef, Suspense, type MutableRefObject, type RefObject } from 'react';
 import { useThree, useFrame } from '@react-three/fiber';
-import {
-  OrbitControls,
-
-  PerspectiveCamera,
-  useTexture
-} from '@react-three/drei';
+import { OrbitControls, PerspectiveCamera } from '@react-three/drei';
 import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing';
 import * as THREE from 'three';
 import { MathUtils } from 'three';
 const mobile = window.matchMedia('(max-width: 740px)').matches;
 const hangingLayout = makeHangingLayout(mobile);
-const bodyPhotoPaths = Array.from({length: 6}, (_, i) => '/cards/winter-' + i + '.jpg');
 
 // --- 视觉配置 ---
 const CONFIG = {
@@ -34,24 +31,18 @@ const CONFIG = {
     white: '#FFFFFF',   // 纯白色
     warmLight: '#FFD54F',
     lights: ['#fff4ca', '#eabc68', '#ffb988', '#d36149'], // 彩灯
-    // 拍立得边框颜色池 (复古柔和色系)
-    borders: ['#fff1d0', '#fff8e6'],
   },
   counts: {
     foliage: mobile ? 9500 : 17500,
     lights: mobile ? 320 : 560       // 彩灯数量
   },
   tree: { height: 22, radius: 9 }, // 树体尺寸
-  photos: {
-    // top 属性不再需要，因为已经移入 body
-    body: bodyPhotoPaths
-  }
 };
 
 // --- Shader Material (Foliage) ---
 const foliageVertex = `
   uniform float uTime; uniform vec4 uSpread; attribute vec3 aTargetPos; attribute float aRandom;
-  uniform float uExtraOpacity;
+  uniform float uExtraOpacity; uniform float uMailTime;
   uniform int uReducedCount;
   varying float vSpark; varying float vStrength; varying float vOpeningGlow;
   ${scatterProjection}
@@ -104,6 +95,14 @@ const foliageVertex = `
       float size = fract(aRandom * 143.17);
       pixels = mix(pixels, pointPixelRatio * (2.1 + 8. * pow(size, 6.)), vOpeningGlow);
     }
+    if (uMailTime >= 0.) {
+      float height = clamp((aTargetPos.y + 11.) / 22., 0., 1.);
+      float wave = exp(-52. * pow(abs(height - (uMailTime / 2.1)), 2.));
+      float cascade = exp(-36. * pow(abs(height - (1. - (uMailTime - 2.02) * .83)), 2.));
+      float light = clamp(wave + .65 * cascade, 0., 1.) * (.25 + .75 * vSpark);
+      vOpeningGlow = max(vOpeningGlow, light);
+      pixels *= 1. + light * .85;
+    }
     float diameter = max(2., pixels);
     vStrength = reveal * min(1., pow(pixels / diameter, 2.)) * (gl_VertexID < uReducedCount ? 1. : uExtraOpacity);
     setPointCoverage(gl_Position, diameter);
@@ -134,11 +133,12 @@ const getTreePosition = () => {
 // --- Component: Foliage ---
 const reducedFoliageCount = Math.floor(CONFIG.counts.foliage * .65);
 
-const Foliage = ({ state, pointer, extraOpacity, openingTime }: {
+const Foliage = ({ state, pointer, extraOpacity, openingTime, mailTime }: {
   state: 'CHAOS' | 'FORMED';
   pointer: ParticlePointer;
   extraOpacity: { value: number };
   openingTime: OpeningTime;
+  mailTime: { value: number };
 }) => {
   const points = useRef<THREE.Points>(null);
   const attraction = useMemo(() => createParticleAttraction(CONFIG.counts.foliage, 9.1), []);
@@ -150,11 +150,12 @@ const Foliage = ({ state, pointer, extraOpacity, openingTime }: {
     pointerViewport: pointer.viewport,
     uTime: { value: 0 },
     uOpeningTime: openingTime,
+    uMailTime: mailTime,
     uColor: { value: new THREE.Color(CONFIG.colors.emerald) },
     uSpread: { value: motion.value },
     uExtraOpacity: extraOpacity,
     uReducedCount: { value: reducedFoliageCount },
-  }), [motion, pointer, extraOpacity, openingTime]);
+  }), [motion, pointer, extraOpacity, openingTime, mailTime]);
   const { positions, targetPositions, randoms } = useMemo(() => {
     const count = CONFIG.counts.foliage;
     const positions = new Float32Array(count * 3); const targetPositions = new Float32Array(count * 3); const randoms = new Float32Array(count);
@@ -208,131 +209,26 @@ const Foliage = ({ state, pointer, extraOpacity, openingTime }: {
   );
 };
 
-// --- Component: Photo Ornaments (Double-Sided Polaroid) ---
-const PhotoOrnaments = ({ state, openingTime }: { state: 'CHAOS' | 'FORMED'; openingTime: OpeningTime }) => {
-  const textures = useTexture(CONFIG.photos.body);
-  const count = hangingLayout.photo.length;
-  const groupRef = useRef<THREE.Group>(null);
-
-  const borderGeometry = useMemo(() => new THREE.PlaneGeometry(1.2, 1.5), []);
-  const photoGeometry = useMemo(() => new THREE.PlaneGeometry(1, 1), []);
-  const poses = useMemo(() => ({
-    wobble: new THREE.Euler(),
-    resting: new THREE.Quaternion(),
-    tumbling: new THREE.Quaternion(),
-  }), []);
-
-  const data = useMemo(() => {
-    const resting = new THREE.Object3D();
-    const outward = new THREE.Vector3();
-    return new Array(count).fill(0).map((_, i) => {
-      const chaosPos = new THREE.Vector3((Math.random()-0.5)*70, (Math.random()-0.5)*70, (Math.random()-0.5)*70);
-      const targetPos = hangingLayout.photo[i].position;
-      const isBig = i % 4 === 0;
-      const baseScale = isBig ? 1.15 : 0.8 + Math.random() * 0.25;
-      const borderColor = CONFIG.colors.borders[Math.floor(Math.random() * CONFIG.colors.borders.length)];
-      resting.position.copy(targetPos);
-      resting.lookAt(outward.set(targetPos.x * 2, targetPos.y + 0.5, targetPos.z * 2));
-
-      const rotationSpeed = {
-        x: (Math.random() - 0.5) * 1.0,
-        y: (Math.random() - 0.5) * 1.0,
-        z: (Math.random() - 0.5) * 1.0
-      };
-      return {
-        chaosPos, targetPos, scale: baseScale,
-        textureIndex: i % textures.length,
-        borderColor,
-        motion: createSpring(),
-        formedRotation: resting.quaternion.clone(),
-        rotationSpeed,
-        wobbleOffset: Math.random() * 10,
-        wobbleSpeed: 0.5 + Math.random() * 0.5
-      };
-    });
-  }, [textures, count]);
-
-  useFrame((stateObj, delta) => {
-    if (!groupRef.current) return;
-    const target = state === 'CHAOS' ? 1 : 0;
-    const time = stateObj.clock.elapsedTime;
-
-    groupRef.current.children.forEach((group, i) => {
-      const photo = data[i];
-      const growth = openingGrowth(openingTime.value, .14 + (i % 7) * .037, .83);
-      group.visible = growth > 0;
-      if (!group.visible) return;
-      group.scale.setScalar(photo.scale * growth);
-      const spread = springTo(photo.motion, target, 2.7 / photo.scale, delta);
-      const travel = MathUtils.clamp(spread, 0, 1);
-      group.position.lerpVectors(photo.targetPos, photo.chaosPos, spread);
-      group.position.y += 4.5 * travel * (1 - travel);
-
-      const turn = travel * delta;
-      poses.tumbling.setFromEuler(poses.wobble.set(
-        turn * photo.rotationSpeed.x,
-        turn * photo.rotationSpeed.y,
-        turn * photo.rotationSpeed.z,
-      ));
-      group.quaternion.multiply(poses.tumbling);
-      const wobbleX = Math.sin(time * photo.wobbleSpeed + photo.wobbleOffset) * 0.05;
-      const wobbleZ = Math.cos(time * photo.wobbleSpeed * 0.8 + photo.wobbleOffset) * 0.05;
-      poses.tumbling.setFromEuler(poses.wobble.set(wobbleX, 0, wobbleZ));
-      poses.resting.copy(photo.formedRotation).multiply(poses.tumbling);
-      group.quaternion.slerp(poses.resting, 1 - Math.exp(-5 * (1 - travel) * delta));
-    });
-  });
-
-  return (
-    <group ref={groupRef}>
-      {data.map((obj, i) => (
-        <group key={i} visible={openingTime.value >= openingDuration} scale={obj.scale} quaternion={obj.formedRotation}>
-          {/* 正面 */}
-          <group position={[0, 0, 0.015]}>
-            <mesh geometry={photoGeometry}>
-              <meshStandardMaterial
-                map={textures[obj.textureIndex]}
-                roughness={0.5} metalness={0}
-                emissive={CONFIG.colors.white} emissiveMap={textures[obj.textureIndex]} emissiveIntensity={1.0}
-                side={THREE.FrontSide}
-              />
-            </mesh>
-            <mesh geometry={borderGeometry} position={[0, -0.15, -0.01]}>
-              <meshStandardMaterial color={obj.borderColor} roughness={0.9} metalness={0} side={THREE.FrontSide} />
-            </mesh>
-          </group>
-          {/* 背面 */}
-          <group position={[0, 0, -0.015]} rotation={[0, Math.PI, 0]}>
-            <mesh geometry={photoGeometry}>
-              <meshStandardMaterial
-                map={textures[obj.textureIndex]}
-                roughness={0.5} metalness={0}
-                emissive={CONFIG.colors.white} emissiveMap={textures[obj.textureIndex]} emissiveIntensity={1.0}
-                side={THREE.FrontSide}
-              />
-            </mesh>
-            <mesh geometry={borderGeometry} position={[0, -0.15, -0.01]}>
-              <meshStandardMaterial color={obj.borderColor} roughness={0.9} metalness={0} side={THREE.FrontSide} />
-            </mesh>
-          </group>
-        </group>
-      ))}
-    </group>
-  );
-};
-
 // --- Main Scene Experience ---
-export const Experience = ({ sceneState, rotationSpeed, formedFrame, opening, onOpeningEnd }: {
+export const Experience = ({ sceneState, rotationSpeed, formedFrame, opening, onOpeningEnd, celebration, cards, onRead, modalOpen, treeStar }: {
   sceneState: 'CHAOS' | 'FORMED';
   rotationSpeed: number;
   formedFrame: RefObject<HTMLDivElement>;
   opening: boolean;
   onOpeningEnd: () => void;
+  celebration: number | null;
+  cards: Postcard[];
+  onRead: (card: Postcard, origin: {x:number; y:number}) => void;
+  treeStar: MutableRefObject<{x:number; y:number}>;
+  modalOpen: boolean;
 }) => {
   const controlsRef = useRef<any>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera>(null);
   const framingDistance = useRef(40);
-  const pointer = useParticlePointer(!opening);
+  const interactive = !opening && !modalOpen && celebration === null;
+  const pointer = useParticlePointer(interactive);
+  const mailTime = useMemo(() => ({ value: -1 }), []);
+  const projectedStar = useMemo(() => new THREE.Vector3(), []);
   const openingTime = useRef<OpeningTime>({ value: opening ? 0 : openingDuration }).current;
   const extraOpacity = useMemo(() => ({ value: 1 }), []);
   const [width, height] = useThree(s => [s.size.width, s.size.height]);
@@ -350,13 +246,25 @@ export const Experience = ({ sceneState, rotationSpeed, formedFrame, opening, on
   }, [formedFrame, width, height]);
 
   useFrame((_, delta) => {
+    mailTime.value = celebration === null ? -1 : (performance.now() - celebration) / 1000;
+    const camera = cameraRef.current;
+    if (camera && celebration !== null) {
+      const blend = 1 - Math.exp(-3 * delta);
+      camera.position.setLength(MathUtils.lerp(camera.position.length(),framingDistance.current * 1.07,blend));
+      camera.position.y = MathUtils.lerp(camera.position.y, 2, blend);
+      controlsRef.current?.update();
+      camera.updateMatrixWorld();
+      projectedStar.set(0,11.8,0).project(camera);
+      treeStar.current.x = (projectedStar.x+1)*width/2;
+      treeStar.current.y = (1-projectedStar.y)*height/2;
+    }
     if (openingTime.value >= openingDuration) return;
     openingTime.value = opening ? Math.min(openingDuration, openingTime.value + Math.min(delta, .1)) : openingDuration;
     if (opening && openingTime.value === openingDuration) onOpeningEnd();
   }, -3);
 
   useFrame((_,delta) => {
-    if (rotationSpeed && controlsRef.current) {
+    if (interactive && rotationSpeed && controlsRef.current) {
       controlsRef.current.setAzimuthalAngle(controlsRef.current.getAzimuthalAngle() + rotationSpeed * Math.min(delta, 0.05) * 30);
       controlsRef.current.update();
     }
@@ -365,10 +273,10 @@ export const Experience = ({ sceneState, rotationSpeed, formedFrame, opening, on
   return (
     <>
       <PerspectiveCamera ref={cameraRef} makeDefault manual position={[0, 2, 40]} fov={44} />
-      <OrbitControls ref={controlsRef} enabled={!opening} enablePan={false} enableZoom={true} minDistance={21}
+      <OrbitControls ref={controlsRef} enabled={interactive} enablePan={false} enableZoom={true} minDistance={21}
         maxDistance={Math.max(82, 42 * height / Math.max(1, width))}
         touches={{ ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE }}
-        autoRotate={!opening && rotationSpeed === 0 && sceneState === 'FORMED'} autoRotateSpeed={0.3} maxPolarAngle={Math.PI / 1.7} />
+        autoRotate={interactive && rotationSpeed === 0 && sceneState === 'FORMED'} autoRotateSpeed={0.3} maxPolarAngle={Math.PI / 1.7} />
 
       
       <SceneSpecks pointer={pointer} openingTime={openingTime} distant />
@@ -380,9 +288,11 @@ export const Experience = ({ sceneState, rotationSpeed, formedFrame, opening, on
       <pointLight position={[0, -20, 10]} intensity={30} color="#ffffff" />
 
       <group position={[0, -1, 0]}>
-        <Foliage state={sceneState} pointer={pointer} extraOpacity={extraOpacity} openingTime={openingTime} />
+        <Foliage state={sceneState} pointer={pointer} extraOpacity={extraOpacity} openingTime={openingTime} mailTime={mailTime} />
+        {celebration !== null && <MailCelebration time={mailTime} small={mobile} />}
         <Suspense fallback={null}>
-          <PhotoOrnaments state={sceneState} openingTime={openingTime} />
+          {cards.map((card, slot) => <PostcardOrnament key={card.id} card={card} slot={slot}
+            scattered={sceneState === 'CHAOS'} openingTime={openingTime} pointer={pointer} onRead={onRead} />)}
         </Suspense>
         <Suspense fallback={null}>
           <GlowLights state={sceneState} count={CONFIG.counts.lights} pointer={pointer} openingTime={openingTime} />

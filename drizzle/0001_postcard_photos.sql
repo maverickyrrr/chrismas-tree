@@ -1,0 +1,1 @@
+ALTER TABLE `postcards` ADD `photo_key` text;
