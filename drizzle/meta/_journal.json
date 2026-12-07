@@ -15,6 +15,27 @@
       "when": 1796168758316,
       "tag": "0001_postcard_photos",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796228598166,
+      "tag": "0002_postcard_discussion",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796540472355,
+      "tag": "0003_meteors",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796643285926,
+      "tag": "0004_music_tracks",
+      "breakpoints": true
     }
   ]
 }

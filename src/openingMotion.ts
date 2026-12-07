@@ -1,6 +1,7 @@
 import { MathUtils } from 'three';
 
 export const openingDuration = 7.7;
+export const openingTiming = { launch: .18, stagger: 1.38, feet: 1.16, exit: 2.62, apex: 3.80 };
 export type OpeningTime = { value: number };
 
 export function openingGrowth(time: number, delay = 0, duration = .8) {
@@ -11,12 +12,12 @@ export function openingGrowth(time: number, delay = 0, duration = .8) {
 export const openingReveal = `
   uniform float uOpeningTime;
   const float openingDone = ${openingDuration.toFixed(2)};
-  const float openingLaunch = .18;
-  const float openingStagger = 1.38;
-  const float openingFeet = 1.16;
-  const float openingExit = 2.62;
+  const float openingLaunch = ${openingTiming.launch.toFixed(2)};
+  const float openingStagger = ${openingTiming.stagger.toFixed(2)};
+  const float openingFeet = ${openingTiming.feet.toFixed(2)};
+  const float openingExit = ${openingTiming.exit.toFixed(2)};
   const float openingTurn = 3.15;
-  const float openingApex = 3.80;
+  const float openingApex = ${openingTiming.apex.toFixed(2)};
 
   float openingArrival(float depth) {
     return openingLaunch + openingApex + (openingStagger + 1.) * depth;
@@ -60,26 +61,28 @@ export const openingRibbon = `
   }
 
   vec4 openingRibbonPosition(vec3 target, vec3 noise, vec4 rest, float seed, float side,
-    out float opacity, out float glow) {
+    out float opacity, out float glow, out float spiralSpark) {
     float depth = clamp((11. - target.y) / 22., 0., 1.);
     float age = uOpeningTime - openingLaunch - depth * openingStagger;
     vec4 apex = openingProject(vec3(0., 11., 0.));
     float aspect = pointResolution.y / pointResolution.x;
     float phase = seed * 6.283185;
     float grain = 2. * seed - 1.;
-    grain *= .46 + .54 * abs(grain);
+    grain *= side * (.46 + .54 * abs(grain));
     const float joinWidth = .030;
     vec2 current;
 
     glow = 1. - smoothstep(openingApex - .08, openingApex + depth + .27, age);
+    spiralSpark = smoothstep(openingTurn + .24, openingApex + .08, age)
+      * (1. - smoothstep(openingApex + depth + .17, openingApex + depth + .48, age));
     opacity = smoothstep(0., .24, age) * (1. - glow * (.075 + .075 * sin(age * 7.2 + phase)));
     if (age < openingFeet) {
       float s = clamp(age / openingFeet, 0., 1.);
       float remaining = 1. - s;
       float x = remaining * remaining * (1.08 * remaining + 2.16 * s);
       float y = -.88 - .045 * s + .345 * s * s;
-      float ripple = sin(11. * s - uOpeningTime * 2.8 + side) * .02 * remaining * remaining;
-      float width = mix(.037, joinWidth, smoothstep(0., 1., s));
+      float ripple = sin(11. * s - uOpeningTime * 2.8) * .02 * remaining * remaining;
+      float width = mix(.115, joinWidth, smoothstep(.23, .96, s));
       vec2 tangent = vec2(-side * 1.08 * remaining * (1. + 3. * s), -.045 + .69 * s);
       current = vec2(side * x, y + ripple) + openingBandOffset(tangent, aspect, grain * width);
       return openingClip(current, apex);
@@ -103,7 +106,7 @@ export const openingRibbon = `
       vec2 tangent = vec2(side * aspect * (radiusSlope * braid - radius * cos(angle) * angleSlope),
         .812 + s * (4.592 - 4.044 * s));
       float axis = .009 * sin(s * 10. + uOpeningTime * .83);
-      float x = side * radius * braid + axis * detail;
+      float x = side * (radius * braid + axis * detail);
       float width = mix(joinWidth, .009, smoothstep(0., .92, s)) * exitFade;
       current = vec2(aspect * x, y) + openingBandOffset(tangent, aspect, grain * width);
       return openingClip(current, apex);

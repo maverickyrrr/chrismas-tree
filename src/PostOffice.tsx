@@ -3,6 +3,7 @@ import { authorLimit, landscapes, landscapeKeys, messageLimit, postcardPicture, 
 import { preparePhoto } from './preparePhoto';
 import type { usePostcards } from './usePostcards';
 import './PostOffice.css';
+import { Discussion } from './Discussion';
 
 export type MailView = 'write' | 'wall' | 'read';
 const dateLabel = (time: number) => new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(time);
@@ -111,8 +112,8 @@ export function PostOffice({ view, selected, feed, onClose, onWrite, onWall, onR
       <button type="button" className="mail-close" onClick={() => exitTo(onClose)} disabled={sending} aria-label="关闭并返回圣诞树">×</button></div>
     <div className="mail-page" key={view}>
     <div className="mail-heading"><h2 id="mail-title" ref={title} tabIndex={-1}>{heading}</h2>
-      {view === 'wall' ? <button className="mail-link" disabled={closing} onClick={onWrite}>写留言</button> :
-        <button className="mail-link" disabled={sending} onClick={onWall}>查看留言墙</button>}
+      {view === 'wall' && <button className="mail-link" disabled={closing} onClick={onWrite}>写留言</button>}
+      {view === 'write' && <button className="mail-link" disabled={sending} onClick={onWall}>查看留言墙</button>}
     </div>
     {view === 'write' && <form onSubmit={send}>
       <div className="postcard-paper">
@@ -145,8 +146,8 @@ export function PostOffice({ view, selected, feed, onClose, onWrite, onWall, onR
           <footer><span>{dateLabel(selected.createdAt)}</span><strong>{selected.author || '匿名'}</strong></footer>
         </div>
       </article>
-      <div className="mail-footer"><span role="status">{justSent === selected.id ? '你的明信片已挂上圣诞树。' : ''}</span>
-        <button className="mail-submit" onClick={() => exitTo(onClose)}>回到树下</button></div>
+      {justSent === selected.id && <div className="mail-footer"><span role="status">你的明信片已挂上圣诞树。</span></div>}
+      <Discussion key={selected.id} cardId={selected.id} onWall={onWall}/>
     </>}
     {view === 'wall' && <>
       {feed.error && <div className="wall-status" role="status">{feed.error} <button className="mail-link" onClick={feed.refresh}>重试</button></div>}

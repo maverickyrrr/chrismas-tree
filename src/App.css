@@ -79,7 +79,7 @@ header, .intro, .controls {
   transition: opacity .72s ease;
 }
 
-.is-opening :is(header, .intro, .controls) {
+.is-opening :is(.intro, .controls) {
   opacity: 0;
   visibility: hidden;
 }
@@ -87,7 +87,7 @@ header, .intro, .controls {
 .skip-opening {
   position: absolute;
   top: max(18px, env(safe-area-inset-top));
-  right: 5%;
+  left: 5%;
   z-index: 4;
   border: 1px solid #bfa97a80;
   background: #09251f;
@@ -105,7 +105,7 @@ header, .intro, .controls {
 .write-letter span { font: 1.15rem Georgia,serif; }
 .write-letter:hover { background: #294537; border-color: #eed09b; }
 .tree-wall { color: #e5cc9c; background: none; border: 0; padding: 0 8px; text-decoration: underline; text-underline-offset: 5px; }
-.is-celebrating :is(header,.intro,.controls) { opacity: 0; visibility: hidden; }
+.is-celebrating :is(.intro,.controls) { opacity: 0; visibility: hidden; }
 .letter-show { position:absolute; inset:0; z-index:4; touch-action:none; }
 .show-fallback { background: radial-gradient(ellipse at 57% 35%, #e6b478bb, #42645855 22%, transparent 66%);
   animation: fallback-glow 5.9s ease-in-out both; }

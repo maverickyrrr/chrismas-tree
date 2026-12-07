@@ -11,9 +11,16 @@ export const particlePointerShader = `
   }
 `;
 
+export type AttractionSource = { active: boolean; position: Vector2; radius: number; reach: number };
+
+export function sizeAttraction(source: AttractionSource, shortSide: number, touch = false) {
+  source.radius = touch ? MathUtils.clamp(shortSide * .15, 48, 79) : MathUtils.clamp(shortSide * .096, 54, 106);
+  source.reach = MathUtils.clamp(shortSide * .32, 130, 240);
+}
+
 export type ParticlePointer = ReturnType<typeof useParticlePointer>;
 
-export function useParticlePointer(enabled = true) {
+export function useParticlePointer(enabled = true, meteor?: AttractionSource) {
   const surface = useThree(state => state.events.connected ?? state.gl.domElement);
   const pointer = useMemo(() => ({
     active: false,
@@ -25,8 +32,9 @@ export function useParticlePointer(enabled = true) {
     position: new Vector2(),
     radius: 65,
     reach: 150,
+    meteor,
     viewport: { value: new Vector2(1, 1) },
-  }), []);
+  }), [meteor]);
 
   useEffect(() => {
     if (!enabled || !(surface instanceof HTMLElement)) return;
@@ -117,8 +125,7 @@ export function useParticlePointer(enabled = true) {
   useFrame(({ size }, delta) => {
     const half = pointer.viewport.value.set(Math.max(1, size.width * .5), Math.max(1, size.height * .5));
     const shortSide = 2 * Math.min(half.x, half.y);
-    pointer.radius = pointer.touch ? MathUtils.clamp(shortSide * .15, 48, 79) : MathUtils.clamp(shortSide * .096, 54, 106);
-    pointer.reach = MathUtils.clamp(shortSide * .32, 130, 240);
+    sizeAttraction(pointer, shortSide, pointer.touch);
     pointer.position.copy(pointer.target).multiply(half);
     pointer.cooldown = Math.max(0, pointer.cooldown - delta);
   }, -2);

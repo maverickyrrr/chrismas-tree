@@ -1,0 +1,27 @@
+.music-spectrum {
+  position: absolute;
+  z-index: 1;
+  top: max(102px, 13%);
+  left: 4%;
+  width: min(42%, 850px);
+  height: clamp(48px, 9dvh, 96px);
+  transform: translateY(-50%);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .35s ease;
+}
+
+.music-spectrum[data-active=true] { opacity: 1; }
+
+@media (max-width: 740px) {
+  .music-spectrum {
+    top: calc(122px + 7dvh);
+    left: 7%;
+    width: 86%;
+    height: 40px;
+  }
+}
+
+@media (max-height: 570px) and (min-width: 741px) {
+  .music-spectrum { top: 73px; height: 44px; }
+}

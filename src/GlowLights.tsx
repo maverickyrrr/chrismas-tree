@@ -16,6 +16,8 @@ const vertex = `
   attribute vec3 tint;
   attribute vec3 variation;
   uniform float time;
+  uniform float uExtraOpacity;
+  uniform int uReducedCount;
   uniform vec4 phases;
   uniform vec2 pixelScale;
   varying vec3 lampColor;
@@ -41,6 +43,7 @@ const vertex = `
     lampColor = tint;
     shimmer *= mix(1.,1.4,travel) * variation.z;
     shimmer *= openingRevealAt((11. - position.y) / 22., .14 + .03 * phase);
+    shimmer *= gl_VertexID < uReducedCount ? 1. : uExtraOpacity;
   }`;
 const fragment = `
   uniform sampler2D spark;
@@ -86,12 +89,14 @@ function makeLights(count: number) {
   return {formed,scattered,tint,variation};
 }
 
-export function GlowLights({ state, count, pointer, openingTime, scatterFramingDistance }: {
+export function GlowLights({ state, count, pointer, openingTime, scatterFramingDistance, extraOpacity, reducedCount }: {
   state: 'FORMED' | 'CHAOS';
   count: number;
   pointer: ParticlePointer;
   openingTime: OpeningTime;
   scatterFramingDistance: { value: number };
+  extraOpacity: { value: number };
+  reducedCount: number;
 }) {
   const points = useRef<THREE.Points>(null);
   const attraction = useMemo(() => createParticleAttraction(count, 8.1), [count]);
@@ -105,11 +110,13 @@ export function GlowLights({ state, count, pointer, openingTime, scatterFramingD
     pointerViewport: pointer.viewport,
     spark: { value: spark },
     time: { value: 0 },
+    uExtraOpacity: extraOpacity,
+    uReducedCount: { value: reducedCount },
     uOpeningTime: openingTime,
     phases: { value: motion.value },
     pixelScale: { value: new THREE.Vector2(1, 1) },
     scatterFramingDistance,
-  }), [spark, motion, pointer, openingTime, scatterFramingDistance]);
+  }), [spark, motion, pointer, openingTime, scatterFramingDistance, extraOpacity, reducedCount]);
   const elapsed = useRef(0);
   useFrame(({camera,size},dt)=>{
     elapsed.current += Math.min(dt,.1);
@@ -119,6 +126,10 @@ export function GlowLights({ state, count, pointer, openingTime, scatterFramingD
     const frameHeight = camera instanceof THREE.PerspectiveCamera && camera.view?.enabled ? camera.view.fullHeight : size.height;
     uniforms.pixelScale.value.set(formedScale, formedScale * size.height / Math.max(1, frameHeight));
     if (!points.current) return;
+    const geometry = points.current.geometry;
+    if (extraOpacity.value === 0 && geometry.drawRange.count > reducedCount) {
+      geometry.setDrawRange(0, reducedCount);
+    }
     const time = elapsed.current;
     attraction.update(points.current, camera, pointer, dt, (index, projector) => {
       const offset = index * 3;

@@ -7,6 +7,11 @@ import { usePostcards } from './usePostcards';
 import { mailShowSeconds } from './MailCelebration';
 import type { Postcard } from '../shared/postcards';
 import './App.css';
+import { MeteorWorkshop } from './MeteorWorkshop';
+import type { MeteorPreview } from './meteorMotion';
+import { useMeteorSky } from './useMeteorSky';
+import { ChristmasPlayer } from './ChristmasPlayer';
+import { MusicSpectrum } from './MusicSpectrum';
 
 class SceneBoundary extends Component<{children:ReactNode; onFailure: () => void},{failed:boolean}> {
   state = {failed:false};
@@ -18,6 +23,7 @@ export default function TreeApp() {
   const [shape,setShape]=useState<'CHAOS'|'FORMED'>('FORMED');
   const [opening, setOpening] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const formedFrame = useRef<HTMLDivElement>(null);
+  const musicAudio = useRef<HTMLAudioElement>(null);
   const [camera,setCamera]=useState(false);
   const [speed,setSpeed]=useState(0);
   const [status,setStatus]=useState('');
@@ -27,6 +33,9 @@ export default function TreeApp() {
   const [selected, setSelected] = useState<Postcard | null>(null);
   const [celebration, setCelebration] = useState<number | null>(null);
   const [sceneFailed, setSceneFailed] = useState(false);
+  const [meteorPreview, setMeteorPreview] = useState<MeteorPreview | null>(null);
+  const meteorVisual = useRef<HTMLDivElement>(null);
+  const sky = useMeteorSky(!opening && !sceneFailed);
   const treeStar = useRef({x: innerWidth*.64, y: innerHeight*.28});
   const [mailOrigin, setMailOrigin] = useState(treeStar.current);
   const writeButton = useRef<HTMLButtonElement>(null);
@@ -101,8 +110,17 @@ export default function TreeApp() {
       if ((err as Error).name!=='AbortError') {setLink(url);setStatus('请复制下方链接');}
     }
   }
-  return <main className={opening ? 'is-opening' : celebration !== null ? 'is-celebrating' : shape === 'CHAOS' ? 'is-scattered' : undefined}>
-    <header><span className="wordmark"><i>✴</i> NOËL</span><button className="share" onClick={share}><span aria-hidden="true">↗</span> 分享圣诞树</button></header>
+  const showMeteorWorkshop = !opening && !sceneFailed;
+  const stageState = opening ? 'is-opening' : celebration !== null ? 'is-celebrating' : shape === 'CHAOS' ? 'is-scattered' : '';
+  return <main className={stageState + (showMeteorWorkshop ? ' has-meteor-workshop' : '')}>
+    <header>
+      <span className="wordmark"><i>✴</i> NOËL</span>
+      <div className="noel-header-actions">
+        <ChristmasPlayer audio={musicAudio} />
+        <button className="share" onClick={share}><span aria-hidden="true">↗</span> 分享圣诞树</button>
+      </div>
+    </header>
+    <MusicSpectrum audio={musicAudio} visible={!opening && celebration === null} />
     <section className="intro"><h1><span>Golden</span><em>Noël</em></h1><h2>金色圣诞夜</h2></section>
     <div className="formed-frame" ref={formedFrame} aria-hidden="true" />
     {opening && <button className="skip-opening" onClick={finishOpening}>跳过开屏动画</button>}
@@ -113,11 +131,15 @@ export default function TreeApp() {
         <Experience sceneState={shape} rotationSpeed={speed} formedFrame={formedFrame}
           opening={opening} onOpeningEnd={finishOpening} celebration={celebration}
           centerTree={celebration !== null || mailView === 'write'}
-          treeStar={treeStar} cards={treeCards} onRead={(card, origin) => {
+          treeStar={treeStar} cards={treeCards} sky={sky} meteorPreview={meteorPreview} meteorVisual={meteorVisual} onRead={(card, origin) => {
             if (!opening && celebration === null && !mailView) { setMailOrigin(origin); readCard(card); }
           }} modalOpen={mailView !== null} />
       </Canvas></SceneBoundary>
     </div>
+    {!sceneFailed && <div className="meteor-visual" ref={meteorVisual} aria-hidden="true" hidden>
+      <canvas className="meteor-wake" />
+      <span className="meteor-name" />
+    </div>}
     <section className="controls" aria-label="圣诞树操作">
       <p className="hint">
         <span className="hint-mouse">移过吸引星点 <b>·</b> 拖动旋转 <b>·</b> 滚轮缩放</span>
@@ -132,6 +154,9 @@ export default function TreeApp() {
       </div>
       <div className="status" role="status">{status}</div>{link && <input readOnly aria-label="分享链接" value={link} onFocus={e=>e.target.select()} />}
     </section>
+    {showMeteorWorkshop && <div hidden={celebration !== null}>
+      <MeteorWorkshop onPreview={meteor => setMeteorPreview({ meteor })} />
+    </div>}
     {camera && <Gesture onShape={gestureShape} onMove={setSpeed} onStatus={setStatus} onError={failed}/>}
     <PostOffice view={mailView} selected={selected} origin={mailOrigin} onClose={closeMail} onWrite={openWriterFromWall}
       onWall={openWall} onRead={readCard} feed={feed} />

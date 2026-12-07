@@ -1,0 +1,20 @@
+.discussion { margin-top:1.25rem; padding-top:1rem; border-top:1px solid #bcb094; }
+.discussion-heading,.reply-by,.reply-actions,.reply-target { display:flex; align-items:center; gap:.7rem; justify-content:space-between; }
+.discussion h3 { font-weight:500; font-size:1.2rem; margin:0; }
+.discussion small,.reply-by time,.reply-empty,.reply-notice { font: .83rem/1.5 system-ui,sans-serif; color:#586753; }
+.reply-list { margin:0; padding:0; list-style:none; }
+.reply-list li { padding:1rem 0 .35rem; border-bottom:1px solid #cbbb9d80; }
+.reply-by strong { font-size:.95rem; overflow-wrap:anywhere; }
+.reply-by time { flex:none; }
+.reply-list p { margin:.45rem 0 0; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.65; }
+.reply-list blockquote,.reply-target { margin:.5rem 0; padding:.4rem .65rem; background:#eae4d6; border-left:2px solid #a1916c; color:#4b594a; font-size:.88rem; overflow-wrap:anywhere; }
+.reply-form { margin-top:1rem; }
+.reply-form label { font-size:.9rem; }
+.reply-form textarea,.reply-form input { border:1px solid #b9ae94; border-radius:4px; color:#263f32; background:#fffcf3; padding:.55rem; font:1rem/1.5 system-ui,sans-serif; }
+.reply-form textarea { display:block; width:100%; margin:.4rem 0; resize:vertical; }
+.reply-actions { flex-wrap:wrap; }.reply-actions input { margin-left:.45rem; width:8em; max-width:35vw; }
+.reply-buttons { display:flex; gap:.5rem; max-width:100%; margin-inline-start:auto; }
+.reply-buttons .mail-submit { flex:1; min-width:0; }
+.reply-buttons .reply-back { background:transparent; color:#244738; }
+.reply-buttons .reply-back:hover:enabled { background:#e4e8d9; }
+.reply-target span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.reply-target button {flex:none;}

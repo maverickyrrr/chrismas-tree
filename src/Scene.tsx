@@ -6,12 +6,15 @@ import { makeHangingLayout } from './ornamentLayout';
 import { GlowLights } from './GlowLights';
 import { TopStar } from './TopStar';
 import { SceneSpecks } from './SceneSpecks';
+import { createOpeningSnowMotion } from './openingSnowMotion';
 import { particlePointerShader, useParticlePointer, type ParticlePointer } from './particlePointer';
 import { createParticleAttraction } from './particleAttraction';
+import { useMeteorField, type MeteorPreview } from './meteorMotion';
+import type { MeteorSchedule } from './useMeteorSky';
 import { particleSpreadForSize, scatterProjection, writeScatterPoint } from './scatterProjection';
 import { createParticleSpread, createSpring, springTo } from './sceneMotion';
 import { createPointRasterUniforms, pointCoverageFragment, pointCoverageVertex, updatePointRasterUniforms } from './pointCoverage';
-import { openingDuration, openingReveal, openingRibbon, type OpeningTime } from './openingMotion';
+import { openingDuration, openingReveal, openingRibbon, openingTiming, type OpeningTime } from './openingMotion';
 import { useEffect, useLayoutEffect, useMemo, useRef, Suspense, type ElementRef, type MutableRefObject, type RefObject } from 'react';
 import { useThree, useFrame } from '@react-three/fiber';
 import { OrbitControls, PerspectiveCamera } from '@react-three/drei';
@@ -33,39 +36,58 @@ const CONFIG = {
     lights: ['#fff4ca', '#eabc68', '#ffb988', '#d36149'], // 彩灯
   },
   counts: {
-    foliage: mobile ? 9500 : 17500,
+    foliage: mobile ? 7440 : 13500,
+    snow: mobile ? 400 : 680,
+    ribbon: mobile ? 1060 : 2040,
     lights: mobile ? 320 : 560       // 彩灯数量
   },
-  tree: { height: 22, radius: 9 }, // 树体尺寸
+  tree: { height: 22, radius: 9, centerY: -1 }, // 树体尺寸
 };
 
 // --- Shader Material (Foliage) ---
 const foliageVertex = `
   uniform float uTime; uniform vec4 uSpread; attribute vec3 aTargetPos; attribute float aRandom;
   uniform float uExtraOpacity; uniform float uMailTime;
-  uniform int uReducedCount;
-  varying float vSpark; varying float vStrength; varying float vOpeningGlow;
+  uniform int uReducedCount; uniform int uSnowCount; uniform int uRibbonCount;
+  attribute vec3 aSnowPosition; attribute vec3 aSnowMotion;
+  varying float vSpark; varying float vStrength; varying float vOpeningGlow; varying float vSpiralSpark;
+  varying vec3 vSnow; varying vec2 vSnowFlow;
   ${scatterProjection}
   ${particlePointerShader}
   ${pointCoverageVertex}
   ${openingReveal}
   ${openingRibbon}
 
-  vec4 openingDustView(vec4 formed, float depth, out float opacity, out float glow) {
-    float seed = fract(position.z * .163 + aRandom * 3.73);
-    float arrive = openingArrival(depth) + mix(-.07, .06, seed);
-    float start = arrive - mix(.79, 1.23, seed);
-    float gather = openingEase(clamp((uOpeningTime - start) / (arrive - start), 0., 1.));
-    float awaken = smoothstep(start - .38, start + .16, uOpeningTime);
-    opacity = awaken * mix(.44, 1., gather);
-    glow = .23 * (1. - gather);
-    if (gather >= 1.) return formed;
+  void gatherSnow(inout vec4 clip, inout float pixels, float depth, inout float reveal) {
+    float seed = clamp((aRandom - .50) / .38, 0., 1.);
+    float start = aSnowPosition.z;
+    float elapsed = max(0., uOpeningTime - start);
+    float progress = clamp(elapsed / max(.01, openingArrival(depth) - start), 0., 1.);
+    if (progress >= 1.) return;
 
-    vec3 breeze = vec3(sin(.9 * uOpeningTime + position.y), cos(.72 * uOpeningTime + position.z), 0.) * .65;
-    vec4 background = scatterViewPosition(position * vec3(.94, .83, 1.) + breeze, 25.);
-    background.xyz *= max(1., (-formed.z + 7. + 7. * seed) / -background.z);
-    background.xy = mix(background.xy, formed.xy * (background.z / formed.z), .18);
-    return particleFlight(formed, background, 1. - gather, .19 * sin(seed * 6.283185));
+    float gather = openingEase(progress);
+    float aspect = pointResolution.x / pointResolution.y;
+    vec2 toNdc = vec2(1. / aspect, 1.);
+    // Continue the flake's incoming velocity, then ease onto its permanent point in the tree.
+    vec2 origin = aSnowPosition.xy + aSnowMotion.xy * (.34 * (1. - exp(-elapsed / .34)));
+    vec2 destination = (clip.xy / clip.w) / toNdc;
+    vec2 travel = destination - origin;
+    float arc = 16. * progress * progress * (1. - progress) * (1. - progress);
+    vec2 curve = vec2(-travel.y, travel.x) * (.15 * (seed - .5)) + vec2(0., .08);
+    clip.xy = (mix(origin, destination, gather) + curve * arc) * toNdc * clip.w;
+
+    float nearFlake = step(.977, fract(seed * 71.311 + .37));
+    float wind = smoothstep(.10, .73, aSnowMotion.z);
+    vec2 velocity = mix(aSnowMotion.xy, travel, smoothstep(.12, .72, progress));
+    float trail = step(.86, seed) * smoothstep(.28, 1.05, length(velocity)) * max(wind, .75 * arc);
+    float wakeAt = .63 * fract(seed * 149.79 + .21);
+    float wake = smoothstep(wakeAt, wakeAt + .23 + .16 * seed, uOpeningTime);
+    float shimmer = .91 + .09 * sin(uOpeningTime * (2.1 + seed) + seed * 32.);
+    reveal = mix(wake * (.39 + .46 * seed) * shimmer, 1., gather);
+    vSnow = vec3(1. - gather, min(1., .34 * nearFlake + .90 * wind + gather), trail);
+    vSnowFlow = normalize(velocity + vec2(0., .00001));
+    float snowPixels = 2.2 + 3.0 * seed * seed + 6.5 * nearFlake + 10. * trail;
+    pixels = mix(pixels, pointPixelRatio * snowPixels, vSnow.x);
   }
 
   void main() {
@@ -76,24 +98,30 @@ const foliageVertex = `
     vec4 formed = modelViewMatrix * vec4(aTargetPos + noise, 1.0);
     float curve = (fract(aRandom * 17.73) - .5) * .2;
     bool opening = uOpeningTime < openingDone;
-    bool ribbon = gl_VertexID % 7 == 0;
+    int ribbonIndex = gl_VertexID - uSnowCount;
+    bool snow = ribbonIndex < 0;
+    bool ribbon = !snow && ribbonIndex < uRibbonCount;
     float reveal = 1.;
     vOpeningGlow = 0.;
-    vec4 mvPosition;
-    if (opening && !ribbon) {
-      mvPosition = openingDustView(formed, (11. - aTargetPos.y) / 22., reveal, vOpeningGlow);
-    } else {
-      mvPosition = particleFlight(formed, scatterViewPosition(position, 25.0), spread, curve);
-    }
+    vSpiralSpark = 0.;
+    vSnow = vec3(0.);
+    vSnowFlow = vec2(0., 1.);
+    vec4 mvPosition = spread == 0. ? formed : particleFlight(formed, scatterViewPosition(position, 25.0), spread, curve);
     gl_Position = projectionMatrix * mvPosition;
     moveAttractedParticle(gl_Position);
     float pixels = pointPixelRatio * (38.0 + 160.0 * pointSize) / max(1., -mvPosition.z);
-    if (opening && ribbon) {
-      float side = gl_VertexID % 14 == 0 ? -1. : 1.;
+    if (opening && snow) {
+      gatherSnow(gl_Position, pixels, (11. - aTargetPos.y) / 22., reveal);
+    } else if (opening && ribbon) {
+      float side = ribbonIndex % 2 == 0 ? -1. : 1.;
       gl_Position = openingRibbonPosition(aTargetPos, noise, gl_Position, fract(aRandom * 87.93),
-        side, reveal, vOpeningGlow);
+        side, reveal, vOpeningGlow, vSpiralSpark);
       float size = fract(aRandom * 143.17);
+      float twinkle = .74 + .26 * sin(uOpeningTime * 8. + size * 93.);
+      vSpiralSpark *= .19 + .62 * twinkle * pow(size, 4.);
       pixels = mix(pixels, pointPixelRatio * (2.1 + 8. * pow(size, 6.)), vOpeningGlow);
+    } else if (opening) {
+      reveal = openingRevealAt((11. - aTargetPos.y) / 22., -.15 + .10 * aRandom);
     }
     if (uMailTime >= 0.) {
       float height = clamp((aTargetPos.y + 11.) / 22., 0., 1.);
@@ -109,14 +137,30 @@ const foliageVertex = `
   }
 `;
 const foliageFragment = `
-  uniform vec3 uColor; varying float vSpark; varying float vStrength; varying float vOpeningGlow;
+  uniform vec3 uColor; varying float vSpark; varying float vStrength; varying float vOpeningGlow; varying float vSpiralSpark;
+  varying vec3 vSnow; varying vec2 vSnowFlow;
   ${pointCoverageFragment}
   void main() {
-    float r = distance(pointCoord(), vec2(0.5)); if (r > 0.54 || vStrength <= 0.) discard;
+    vec2 point = (pointCoord() - .5) * vec2(2., -2.);
+    float r = length(point) * .5; if (r > .54 || vStrength <= 0.) discard;
     vec3 finalColor = mix(vec3(0.045,0.19,0.13), uColor, pow(vSpark,3.5)) * (0.65 + 0.6*vSpark);
     vec3 light = mix(vec3(.86,.38,.075), vec3(1.4,1.12,.62), exp(-34. * r * r));
     float soft = 1.0 - smoothstep(.12,.54,r);
-    gl_FragColor = vec4(mix(finalColor, light, vOpeningGlow), soft * vStrength * .88);
+    vec3 starlight = vec3(1., .80, .43) * vSpiralSpark * exp(-33. * r * r);
+    vec3 color = mix(finalColor, light, vOpeningGlow) + starlight;
+    float shape = soft * .88;
+    if (vSnow.x > 0.) {
+      float r2 = dot(point, point);
+      float snow = exp(-3.9 * r2) * (1. - smoothstep(.39, 1., r2));
+      float gold = .80 * exp(-35. * r2) + .20 * exp(-5.5 * r2);
+      float along = dot(point, vSnowFlow);
+      float across = dot(point, vec2(vSnowFlow.y, -vSnowFlow.x));
+      float tail = vSnow.z * .46 * exp(-95. * across * across)
+        * smoothstep(-.94, -.08, along) * (1. - smoothstep(-.12, .06, along));
+      color = mix(color, mix(vec3(.72, .82, .89), vec3(1., .73, .35), vSnow.y), vSnow.x);
+      shape = mix(shape, mix(snow, gold, vSnow.y) + tail, vSnow.x);
+    }
+    gl_FragColor = vec4(color, shape * vStrength);
   }
 `;
 
@@ -157,33 +201,72 @@ const Foliage = ({ state, pointer, extraOpacity, openingTime, mailTime, scatterF
     uSpread: { value: motion.value },
     uExtraOpacity: extraOpacity,
     uReducedCount: { value: reducedFoliageCount },
+    uSnowCount: { value: CONFIG.counts.snow },
+    uRibbonCount: { value: CONFIG.counts.ribbon },
   }), [motion, pointer, extraOpacity, openingTime, mailTime, scatterFramingDistance]);
-  const { positions, targetPositions, randoms } = useMemo(() => {
+  const { positions, targetPositions, randoms, snowfall, snowPosition, snowWeather } = useMemo(() => {
     const count = CONFIG.counts.foliage;
     const positions = new Float32Array(count * 3); const targetPositions = new Float32Array(count * 3); const randoms = new Float32Array(count);
+    const gatherTimes = new Float32Array(CONFIG.counts.snow);
+    const snowSeeds = new Float32Array(CONFIG.counts.snow);
+    let ribbonHeight = 0;
+    let ribbonSeed = 0;
     for (let i = 0; i < count; i++) {
       writeScatterPoint(positions, i * 3, 25);
       let [tx, ty, tz] = getTreePosition();
-      const ribbon = i % 7 === 0;
+      const ribbonIndex = i - CONFIG.counts.snow;
+      const ribbon = ribbonIndex >= 0 && ribbonIndex < CONFIG.counts.ribbon;
       if (ribbon) {
-        // Spread every prefix across the spiral so adaptive draw limits keep its full height.
-        const pair = Math.floor(i / 14);
-        const t = (pair * .61803398875 + Math.random() * 14 / count) % 1;
+        // Both sides start with the same timing and width, then settle into the 3D tree.
+        if (ribbonIndex % 2 === 0) {
+          const pair = ribbonIndex / 2;
+          ribbonHeight = (pair * .61803398875 + Math.random() * 2 / CONFIG.counts.ribbon) % 1;
+          ribbonSeed = .90 + Math.random() * .10;
+        }
+        const t = ribbonHeight;
         ty = t * 22 - 11;
-        const angle = t*33 + Math.random()*.13;
-        const radius = (1-t)*9*(1+Math.random()*.04);
-        tx = Math.cos(angle)*radius; tz = Math.sin(angle)*radius;
+        const angle = t * 33 + Math.random() * .13;
+        const radius = (1 - t) * 9 * (1 + Math.random() * .04);
+        tx = Math.cos(angle) * radius;
+        tz = Math.sin(angle) * radius;
       }
-      targetPositions[i*3] = tx; targetPositions[i*3+1] = ty; targetPositions[i*3+2] = tz;
-      randoms[i] = ribbon ? 0.9+Math.random()*0.1 : Math.random();
+      if (i < CONFIG.counts.snow) {
+        const seed = Math.random();
+        snowSeeds[i] = seed;
+        const depth = (11 - ty) / 22;
+        const arrive = openingTiming.launch + openingTiming.apex + (openingTiming.stagger + 1) * depth;
+        gatherTimes[i] = arrive - (1.03 + .35 * seed);
+        randoms[i] = .50 + .38 * seed;
+      } else {
+        randoms[i] = ribbon ? ribbonSeed : Math.random();
+      }
+      targetPositions.set([tx, ty, tz], i * 3);
     }
-    return { positions, targetPositions, randoms };
+    const snowfall = createOpeningSnowMotion(gatherTimes, snowSeeds);
+    return {
+      positions, targetPositions, randoms, snowfall,
+      snowPosition: new THREE.BufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage),
+      snowWeather: new THREE.BufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage),
+    };
   }, []);
-  useFrame(({ clock, camera }, delta) => {
+  useFrame(({ clock, camera, size }, delta) => {
     motion.update(state === 'CHAOS' ? 1 : 0, delta);
     const time = clock.elapsedTime;
     uniforms.uTime.value = time;
     if (!points.current) return;
+    const geometry = points.current.geometry;
+    const showTime = openingTime.value;
+    const preparingTree = showTime < openingTiming.launch + openingTiming.apex - .22;
+    const qualityLimit = extraOpacity.value === 0 ? reducedFoliageCount : CONFIG.counts.foliage;
+    const drawnCount = preparingTree ? CONFIG.counts.snow + CONFIG.counts.ribbon : qualityLimit;
+    if (geometry.drawRange.count !== drawnCount) geometry.setDrawRange(0, drawnCount);
+    if (showTime < openingDuration && size.width > 0 && size.height > 0 && snowfall.update(showTime, size.width / size.height)) {
+      snowPosition.array.set(snowfall.positions);
+      snowWeather.array.set(snowfall.motion);
+      snowPosition.addUpdateRange(0, snowfall.positions.length);
+      snowWeather.addUpdateRange(0, snowfall.motion.length);
+      snowPosition.needsUpdate = snowWeather.needsUpdate = true;
+    }
     attraction.update(points.current, camera, pointer, delta, (index, projector) => {
       const offset = index * 3;
       const seed = randoms[index];
@@ -203,6 +286,8 @@ const Foliage = ({ state, pointer, extraOpacity, openingTime, mailTime, scatterF
         <bufferAttribute attach="attributes-position" args={[positions, 3]} />
         <bufferAttribute attach="attributes-aTargetPos" args={[targetPositions, 3]} />
         <bufferAttribute attach="attributes-aRandom" args={[randoms, 1]} />
+        <primitive object={snowPosition} attach="attributes-aSnowPosition" />
+        <primitive object={snowWeather} attach="attributes-aSnowMotion" />
         <primitive object={attraction.offsets} attach="attributes-attractionOffset" />
       </bufferGeometry>
       <shaderMaterial uniforms={uniforms} vertexShader={foliageVertex} fragmentShader={foliageFragment}
@@ -212,7 +297,7 @@ const Foliage = ({ state, pointer, extraOpacity, openingTime, mailTime, scatterF
 };
 
 // --- Main Scene Experience ---
-export const Experience = ({ sceneState, rotationSpeed, formedFrame, opening, onOpeningEnd, celebration, centerTree, cards, onRead, modalOpen, treeStar }: {
+export const Experience = ({ sceneState, rotationSpeed, formedFrame, opening, onOpeningEnd, celebration, centerTree, cards, onRead, modalOpen, treeStar, sky, meteorPreview, meteorVisual }: {
   sceneState: 'CHAOS' | 'FORMED';
   rotationSpeed: number;
   formedFrame: RefObject<HTMLDivElement>;
@@ -224,6 +309,9 @@ export const Experience = ({ sceneState, rotationSpeed, formedFrame, opening, on
   onRead: (card: Postcard, origin: {x:number; y:number}) => void;
   treeStar: MutableRefObject<{x:number; y:number}>;
   modalOpen: boolean;
+  sky: MeteorSchedule;
+  meteorPreview: MeteorPreview | null;
+  meteorVisual: RefObject<HTMLDivElement>;
 }) => {
   const controlsRef = useRef<ElementRef<typeof OrbitControls>>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera>(null);
@@ -233,7 +321,8 @@ export const Experience = ({ sceneState, rotationSpeed, formedFrame, opening, on
     motion: createSpring(), target: null as number | null, offset: new THREE.Vector3(),
   }), []);
   const interactive = !opening && !modalOpen && celebration === null;
-  const pointer = useParticlePointer(interactive);
+  const meteorField = useMeteorField(sky, meteorPreview, interactive, meteorVisual, sceneState === 'FORMED' ? CONFIG.tree : undefined);
+  const pointer = useParticlePointer(interactive, meteorField);
   const mailTime = useMemo(() => ({ value: -1 }), []);
   const projectedStar = useMemo(() => new THREE.Vector3(), []);
   const openingTime = useRef<OpeningTime>({ value: opening ? 0 : openingDuration }).current;
@@ -357,7 +446,7 @@ export const Experience = ({ sceneState, rotationSpeed, formedFrame, opening, on
       <pointLight position={[-30, 10, -30]} intensity={50} color={CONFIG.colors.gold} />
       <pointLight position={[0, -20, 10]} intensity={30} color="#ffffff" />
 
-      <group position={[0, -1, 0]}>
+      <group position={[0, CONFIG.tree.centerY, 0]}>
         <Foliage state={sceneState} pointer={pointer} extraOpacity={extraOpacity} openingTime={openingTime} mailTime={mailTime}
           scatterFramingDistance={scatterFramingDistance} />
         {celebration !== null && <MailCelebration time={mailTime} small={mobile} />}
@@ -367,7 +456,8 @@ export const Experience = ({ sceneState, rotationSpeed, formedFrame, opening, on
         </Suspense>
         <Suspense fallback={null}>
           <GlowLights state={sceneState} count={CONFIG.counts.lights} pointer={pointer} openingTime={openingTime}
-            scatterFramingDistance={scatterFramingDistance} />
+            scatterFramingDistance={scatterFramingDistance} extraOpacity={extraOpacity}
+            reducedCount={mobile ? Math.floor(CONFIG.counts.lights * .68) : CONFIG.counts.lights} />
         </Suspense>
         {(['candy','star','bell'] as const).map(kind => (
           <HangingOrnaments key={kind} kind={kind} spots={hangingLayout[kind]} scattered={sceneState === 'CHAOS'}
@@ -377,7 +467,7 @@ export const Experience = ({ sceneState, rotationSpeed, formedFrame, opening, on
         <SceneSpecks pointer={pointer} openingTime={openingTime} />
       </group>
 
-      {!opening && <AdaptiveQuality extraOpacity={extraOpacity} />}
+      {(mobile || !opening) && <AdaptiveQuality extraOpacity={extraOpacity} />}
       {!mobile && <EffectComposer multisampling={0}>
         <Bloom luminanceThreshold={0.8} luminanceSmoothing={0.22} intensity={0.5} radius={0.5} mipmapBlur />
         <Vignette eskil={false} offset={0.1} darkness={0.2} />
@@ -392,24 +482,19 @@ function AdaptiveQuality({ extraOpacity }: { extraOpacity: { value: number } }) 
   const sample = useRef({ time: 0, frames: 0, fade: 0, phase: 'measure' as 'measure' | 'fade' | 'done' });
   useFrame((s, dt) => {
     const current = sample.current;
-    if (current.phase === 'done' || s.clock.elapsedTime < 3 || dt > 1) return;
+    if (current.phase === 'done' || s.clock.elapsedTime < (mobile ? 1.2 : 3) || dt > 1) return;
     if (current.phase === 'fade') {
       current.fade = Math.min(1, current.fade + dt / .8);
       extraOpacity.value = 1 - MathUtils.smoothstep(current.fade, 0, 1);
       if (current.fade === 1) {
-        setDpr(0.8);
+        if (!mobile) setDpr(0.8);
         current.phase = 'done';
-        s.scene.traverse(object => {
-          if (object instanceof THREE.Points && object.geometry.getAttribute('aTargetPos')) {
-            object.geometry.setDrawRange(0, reducedFoliageCount);
-          }
-        });
       }
       return;
     }
     current.time += dt;
     current.frames++;
-    if (current.time > 2) {
+    if (current.time > (mobile ? 1.5 : 2)) {
       if (current.frames / current.time < 29) current.phase = 'fade';
       current.frames = current.time = 0;
     }
